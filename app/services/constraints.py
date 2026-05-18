@@ -125,7 +125,7 @@ def _mask_to_feature(mask: np.ndarray, transform, kind: str,
 
     px = abs(transform.a)
     py = abs(transform.e)
-    min_area = px * py * 1.0          # yalnız tek-piksel gürültüsünü at
+    min_area = px * py * 2.0          # alt-2px speck'leri at (30m'de gürültü)
     polys: list = []
     for geom_dict, val in _rasterio_shapes(mask.astype(np.uint8),
                                            transform=transform):
@@ -142,7 +142,9 @@ def _mask_to_feature(mask: np.ndarray, transform, kind: str,
         return None
 
     merged = unary_union(polys)
-    merged = merged.simplify(max(px, py) * 0.25, preserve_topology=True)
+    # ~1.2px: 30m örneklemenin merdiven artefaktını gerçek sınıra yumuşatır
+    # (incelik çözünürlükten gelir; düşük tol → 50k+ vertex/payload şişer).
+    merged = merged.simplify(max(px, py) * 1.2, preserve_topology=True)
     if merged.is_empty:
         return None
 

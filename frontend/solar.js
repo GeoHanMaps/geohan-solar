@@ -1211,7 +1211,13 @@ async function refreshConstraintMask() {
     src.setData({ type: 'FeatureCollection', features: fc.features || [] });
     if (hint) {
       let msg = fc.count ? `🚫 ${fc.count} yasak bölge` : '✓ Bu görünümde yasak alan yok';
-      if (fc.partial) msg += ' ⚠ kısmi (eğim/arazi katmanı şu an yok)';
+      if (fc.partial) {
+        const src = fc.sources || [];
+        const eksik = [];
+        if (!src.includes('terrain')) eksik.push('arazi/eğim');
+        if (!src.includes('osm')) eksik.push('koruma/askeri');
+        msg += ` ⚠ kısmi (${eksik.join(' + ') || 'bazı katmanlar'} alınamadı)`;
+      }
       hint.textContent = msg;
       hint.style.display = 'block';
     }
