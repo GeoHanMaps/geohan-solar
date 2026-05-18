@@ -1107,39 +1107,49 @@ function toggleGridLayer(on) {
 let _cmaskOn = true;
 let _cmaskLastKey = '';
 
-function _cmaskHatchImage() {
-  const s = 16, c = document.createElement('canvas');
+// "Yasak" rozeti — kırmızı daire + çapraz çizgi (uluslararası "no").
+// Canvas image: text-glyph gerektirmez → her basemap'te (uydu dahil) çalışır.
+function _cmaskBanIcon() {
+  const s = 44, c = document.createElement('canvas');
   c.width = s; c.height = s;
   const x = c.getContext('2d');
   x.clearRect(0, 0, s, s);
-  x.strokeStyle = 'rgba(229,57,53,0.9)';
-  x.lineWidth = 3;
-  for (let i = -s; i < s * 2; i += 7) {
-    x.beginPath(); x.moveTo(i, 0); x.lineTo(i + s, s); x.stroke();
-  }
+  const r = 17;
+  x.lineWidth = 5;
+  x.strokeStyle = '#e53935';
+  x.beginPath(); x.arc(s / 2, s / 2, r, 0, 7); x.stroke();
+  const d = r * Math.SQRT1_2;
+  x.beginPath();
+  x.moveTo(s / 2 - d, s / 2 - d); x.lineTo(s / 2 + d, s / 2 + d);
+  x.stroke();
   return x.getImageData(0, 0, s, s);
 }
 
 function setupConstraintMask() {
   if (!map) return;
-  if (!map.hasImage('cmask-hatch'))
-    map.addImage('cmask-hatch', _cmaskHatchImage(), { pixelRatio: 2 });
+  if (!map.hasImage('cmask-ban'))
+    map.addImage('cmask-ban', _cmaskBanIcon(), { pixelRatio: 2 });
   if (!map.getSource('cmask-src')) {
     map.addSource('cmask-src', {
       type: 'geojson', data: { type: 'FeatureCollection', features: [] },
     });
-    // Hafif kızıl zemin → düşük zoom'da bile okunur
-    map.addLayer({
-      id: 'cmask-haze', type: 'fill', source: 'cmask-src',
-      paint: { 'fill-color': '#e53935', 'fill-opacity': 0.18 },
-    });
+    // Koyu opak örtü → bölge "kapalı/devre dışı" görünür (doğal banned).
     map.addLayer({
       id: 'cmask-fill', type: 'fill', source: 'cmask-src',
-      paint: { 'fill-pattern': 'cmask-hatch', 'fill-opacity': 0.55 },
+      paint: { 'fill-color': '#0a0e14', 'fill-opacity': 0.62 },
     });
     map.addLayer({
       id: 'cmask-line', type: 'line', source: 'cmask-src',
-      paint: { 'line-color': '#e53935', 'line-width': 1.4, 'line-opacity': 0.85 },
+      paint: { 'line-color': '#e53935', 'line-width': 1.4, 'line-opacity': 0.9 },
+    });
+    map.addLayer({
+      id: 'cmask-icon', type: 'symbol', source: 'cmask-src',
+      layout: {
+        'icon-image': 'cmask-ban',
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.35, 14, 0.7],
+        'icon-allow-overlap': false, 'icon-ignore-placement': false,
+        'symbol-placement': 'point',
+      },
     });
     map.on('click', 'cmask-fill', (e) => {
       const p = e.features[0].properties || {};
