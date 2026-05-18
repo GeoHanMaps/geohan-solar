@@ -152,7 +152,6 @@ def _financial_breakdown_table(fin: dict, cap: dict) -> Table:
     cf_pct = round(annual_gwh * 1_000 / (total_mw * 8_760) * 100, 1) if total_mw > 0 else 0
 
     def usd(v):  return f"${v:,.0f}"
-    def tl(v):   return f"₺{v:,.0f}"
 
     def row(label, calc, amount, bold=False, section=False, total=False):
         s_lbl = _style("fl", size=9, bold=bold or section, color=C_BLUE if section else colors.black)
@@ -179,8 +178,9 @@ def _financial_breakdown_table(fin: dict, cap: dict) -> Table:
     epc_calc  = f"{total_mw:.1f} MW × ${fin['epc_per_mw_usd']:,.0f}/MW"
     gc_label  = f"Şebeke bağlantısı ({gc['voltage_level'].upper()}, {gc['line_km']} km)"
     gc_calc   = f"Hat: {usd(gc['line_cost_usd'])}  +  Trafo: {usd(gc['substation_cost_usd'])}"
-    log_label = f"Lojistik & yol ({log['road_km']} km, {log['truck_trips']} sefer)"
-    log_calc  = f"Yakıt: {tl(log['fuel_cost_tl'])}  +  Yol: {tl(log['road_improvement_tl'])}"
+    log_label = f"Lojistik & yol ({log['haul_km']} km, {log['truck_trips']} sefer)"
+    log_calc  = (f"Yakıt: {usd(log['fuel_cost_usd'])} (@${log['diesel_usd_per_liter']}/L)"
+                 f"  +  Yol: {usd(log['road_improvement_usd'])}")
 
     rev_calc  = (f"{annual_gwh:.1f} GWh × ${fin['ppa_usd_per_kwh']}/kWh")
     cf_calc   = (f"{total_mw:.1f} MW × %{cf_pct} kapasite faktörü × 8,760h")
@@ -192,7 +192,7 @@ def _financial_breakdown_table(fin: dict, cap: dict) -> Table:
         section_row("YATIRIM MALİYETİ (CAPEX)"),
         row(f"  {epc_label}",  epc_calc, usd(fin["base_investment_usd"])),
         row(f"  {gc_label}",   gc_calc,  usd(gc["total_usd"])),
-        row(f"  {log_label}",  log_calc, tl(log["total_tl"])),
+        row(f"  {log_label}",  log_calc, usd(log["total_usd"])),
         row("  TOPLAM CAPEX (USD)", "", usd(fin["total_investment_usd"]), bold=True, total=True),
         section_row("YILLIK GELİR"),
         row("  Yıllık üretim",  cf_calc,  f"{annual_gwh:.1f} GWh"),

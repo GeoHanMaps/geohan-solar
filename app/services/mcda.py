@@ -77,7 +77,10 @@ def score(
         "baki":   int(aspect_score),
         "golge":  int(shadow_score),
         "arazi":  LC_SCORE.get(lc_code, 50),
-        "sebeke": _distance_score(grid_km, near=1, far=30),
+        # Sprint 13: grid_km artık YOL mesafesi (routing.route). Eşikler
+        # yol semantiğine ayarlandı: ≤2 km ≈ şebeke üstünde, ~55 km ≈
+        # tipik proje için ekonomik iletim tavanı. erisim (spur) düz kalır.
+        "sebeke": _distance_score(grid_km, near=2, far=55),
         "erisim": _distance_score(road_km, near=0.5, far=10),
         "yasal":  yasal_score,
     }

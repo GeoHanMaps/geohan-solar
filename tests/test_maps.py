@@ -183,3 +183,50 @@ class TestBoundarySearch:
     def test_requires_auth(self, client):
         r = client.get("/api/v1/boundaries/search?q=Konya")
         assert r.status_code == 401
+
+
+# ─── GET /api/v1/grid/substations (kredisiz keşif katmanı) ────────────────────
+
+class TestGridSubstations:
+    def test_requires_auth(self, client):
+        r = client.get("/api/v1/grid/substations?bbox=30,36,30.2,36.2")
+        assert r.status_code == 401
+
+    def test_bad_bbox_422(self, client, auth_headers):
+        r = client.get("/api/v1/grid/substations?bbox=1,2,3", headers=auth_headers)
+        assert r.status_code == 422
+
+    def test_large_bbox_capped(self, client, auth_headers):
+        # >0.6° span → OSM'e gitmeden capped döner
+        r = client.get("/api/v1/grid/substations?bbox=0,0,40,40",
+                        headers=auth_headers)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["capped"] is True
+        assert body["count"] == 0
+        assert body["features"] == []
+
+    def test_returns_features(self, client, auth_headers):
+        import geopandas as gpd
+        from shapely.geometry import Point
+
+        sub = gpd.GeoDataFrame(
+            {"voltage": ["154000"], "name": ["Test TM"]},
+            geometry=[Point(30.1, 36.1)], crs="EPSG:4326",
+        )
+        with (
+            patch("app.services.grid.ox.features_from_bbox", return_value=sub),
+            patch("app.services.grid.cache.get", return_value=None),
+            patch("app.services.grid.cache.set"),
+        ):
+            r = client.get("/api/v1/grid/substations?bbox=30,36,30.2,36.2",
+                            headers=auth_headers)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["type"] == "FeatureCollection"
+        assert body["capped"] is False
+        assert body["count"] == 1
+        feat = body["features"][0]
+        assert feat["geometry"]["type"] == "Point"
+        assert feat["properties"]["kv"] == 154.0
+        assert feat["properties"]["name"] == "Test TM"

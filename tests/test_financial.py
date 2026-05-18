@@ -64,3 +64,28 @@ class TestCalculate:
         assert result["total_investment_tl"] == pytest.approx(
             result["total_investment_usd"] * result["usd_tl"], rel=1e-3
         )
+
+    def test_logistics_usd_in_capex_and_payback(self):
+        """Sprint 13: lojistik USD, CAPEX'e ve geri ödemeye dahil;
+        uzun yol-mesafe → daha çok yakıt → daha geç geri ödeme."""
+        near = financial.calculate(total_mw=50.0, annual_gwh=110.0,
+                                    grid_km=2.0, road_km=1.0,
+                                    country_code="TR")
+        far = financial.calculate(total_mw=50.0, annual_gwh=110.0,
+                                   grid_km=60.0, road_km=5.0,
+                                   country_code="TR")
+        log = far["logistics"]
+        # USD anahtarları, TL anahtarları YOK
+        assert {"total_usd", "fuel_cost_usd", "road_improvement_usd",
+                "diesel_usd_per_liter", "haul_km"}.issubset(log)
+        assert "total_tl" not in log and "fuel_cost_tl" not in log
+        # Uzak bağlantı → daha pahalı lojistik → daha yüksek CAPEX + payback
+        assert far["logistics"]["total_usd"] > near["logistics"]["total_usd"] > 0
+        assert far["total_investment_usd"] > near["total_investment_usd"]
+        assert far["payback_years"] > near["payback_years"]
+
+    def test_diesel_price_defaults_for_unknown_country(self):
+        """Bilinmeyen ülke → DEFAULT mazot 1.20 USD/L (global ortalama)."""
+        r = financial.calculate(total_mw=20.0, annual_gwh=44.0,
+                                 grid_km=10.0, country_code="ZZ")
+        assert r["logistics"]["diesel_usd_per_liter"] == 1.20

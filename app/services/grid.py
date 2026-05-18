@@ -6,7 +6,7 @@ import osmnx as ox
 from pyproj import Transformer
 
 from app.config import settings
-from app.services import cache
+from app.services import cache, routing
 
 _COSTS_PATH = Path(__file__).parent.parent.parent / "config" / "country_costs.json"
 _RULES_PATH = Path(__file__).parent.parent.parent / "config" / "country_rules.json"
@@ -71,17 +71,86 @@ def _utm_transformer(lat: float, lon: float) -> tuple[Transformer, float, float]
     return tr, px, py
 
 
+# Viewport keşif katmanı: bu dereceden büyük bbox reddedilir → frontend
+# "yakınlaş" der. ~1.6° ≈ ~150-180 km — OpenInfraMap benzeri bölgesel
+# yükleme (bölgesel zoom'da trafolar gelir); kıta-ölçek dump yine önlenir.
+SUBSTATION_BBOX_MAX_DEG = 1.6
+
+
+def substations_in_bbox(
+    minlon: float, minlat: float, maxlon: float, maxlat: float
+) -> dict:
+    """Viewport trafo keşif katmanı (kredisiz, MCDA skorundan bağımsız).
+
+    Harita görünümündeki OSM `power=substation` noktalarını döner. Çok
+    geniş bbox → ``{"capped": True, "features": []}`` (frontend yakınlaşır).
+    Yuvarlanmış bbox ile cache'lenir (OSM TTL).
+    """
+    if maxlon < minlon:
+        minlon, maxlon = maxlon, minlon
+    if maxlat < minlat:
+        minlat, maxlat = maxlat, minlat
+
+    if (
+        (maxlon - minlon) > SUBSTATION_BBOX_MAX_DEG
+        or (maxlat - minlat) > SUBSTATION_BBOX_MAX_DEG
+    ):
+        return {"capped": True, "count": 0, "features": []}
+
+    ck = {
+        "a": round(minlon, 2), "b": round(minlat, 2),
+        "c": round(maxlon, 2), "d": round(maxlat, 2),
+    }
+    cached = cache.get("subs_bbox", **ck)
+    if cached is not None:
+        return cached
+
+    feats: list = []
+    try:
+        # osmnx 2.x bbox sırası: (left, bottom, right, top)
+        gdf = ox.features_from_bbox(
+            (minlon, minlat, maxlon, maxlat),
+            tags={"power": ["substation"]},
+        )
+        has_voltage = "voltage" in gdf.columns
+        for _, row in gdf.iterrows():
+            g = row.geometry
+            if g is None or g.is_empty:
+                continue
+            c = g if g.geom_type == "Point" else g.centroid
+            kv = _parse_voltage_kv(row["voltage"]) if has_voltage else None
+            name = str(row.get("name") or "")
+            feats.append({
+                "type": "Feature",
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [round(c.x, 6), round(c.y, 6)],
+                },
+                "properties": {"kv": kv, "name": name},
+            })
+    except Exception:
+        pass
+
+    result = {"capped": False, "count": len(feats), "features": feats}
+    cache.set(
+        "subs_bbox", result,
+        ttl_days=settings.cache_ttl_osm_days, **ck,
+    )
+    return result
+
+
 def nearest_substation_km(
     lat: float,
     lon: float,
     country_code: str = "DEFAULT",
     search_radius_m: int = 100_000,
 ) -> float:
-    """Nearest grid substation distance (km). 7-day cache.
+    """En yakın trafoya **yol mesafesi** (km). 7 gün cache.
 
-    Tries OSM Overpass at search_radius_m (default 100 km). If OSM returns
-    no results or fails, falls back to a country-specific estimate derived
-    from the country's grid_reliability value in country_costs.json.
+    OSM'den (search_radius_m, vars. 100 km) düz-çizgiyle en yakın uygun
+    trafoyu seçer, sonra ona OSM yol ağında gerçek rota mesafesini
+    hesaplar (routing.route — skor + finansal + sim tek kaynak). Yol/ağ
+    yoksa düz-çizgi×detour. Hiç trafo yoksa ülke grid_reliability tahmini.
     """
     clat = round(lat, 3)
     clon = round(lon, 3)
@@ -91,7 +160,7 @@ def nearest_substation_km(
         return cached
 
     tr, px, py = _utm_transformer(lat, lon)
-    osm_result: float | None = None
+    nearest_sub: tuple[float, float] | None = None  # (sub_lat, sub_lon)
 
     try:
         gdf = ox.features_from_point(
@@ -110,19 +179,24 @@ def nearest_substation_km(
             g = row.geometry
             c = g if g.geom_type == "Point" else g.centroid
             ex, ey = tr.transform(c.x, c.y)
-            min_d = min(min_d, math.hypot(px - ex, py - ey))
-
-        if min_d < float("inf"):
-            osm_result = min_d / 1000
+            d = math.hypot(px - ex, py - ey)
+            if d < min_d:
+                min_d = d
+                nearest_sub = (c.y, c.x)  # (lat, lon)
     except Exception:
-        pass
+        nearest_sub = None
 
-    if osm_result is not None:
-        result = osm_result
+    costs = _load_costs()
+    cc = (country_code or "DEFAULT").upper()
+    cfg = costs.get(cc) or costs.get("DEFAULT", {})
+
+    if nearest_sub is not None:
+        # Düz-çizgi en yakını seç → o trafoya GERÇEK yol mesafesi.
+        detour = float(cfg.get("road_detour_factor", routing.DEFAULT_DETOUR))
+        _, result, _ = routing.route(
+            lat, lon, nearest_sub[0], nearest_sub[1], detour=detour
+        )
     else:
-        costs = _load_costs()
-        cc = (country_code or "DEFAULT").upper()
-        cfg = costs.get(cc) or costs.get("DEFAULT", {})
         reliability = float(cfg.get("grid_reliability", 0.75))
         result = _reliability_to_km(reliability)
 

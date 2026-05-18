@@ -10,6 +10,15 @@ def no_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "_CACHE_DIR", tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def offline_routing(monkeypatch):
+    """routing.route ağsız → deterministik fallback (düz-çizgi×detour)."""
+    def _raise(*a, **kw):
+        raise ConnectionError("no network in tests")
+
+    monkeypatch.setattr("app.services.routing.ox.graph_from_point", _raise)
+
+
 def _mock_gdf_with_point(lon, lat):
     """osmnx.features_from_point dönüş değeri simülatörü."""
     gdf = gpd.GeoDataFrame(

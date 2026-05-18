@@ -104,6 +104,11 @@
         <option value="topo">Topoğrafik (OSM)</option>
       </select>
 
+      <label style="display:flex;align-items:center;gap:8px;margin-top:14px;cursor:pointer;font-size:13px">
+        <input type="checkbox" id="grid-toggle" checked onchange="toggleGridLayer(this.checked)">
+        <span>🔌 Trafoları haritada göster</span>
+      </label>
+
       <button id="layout-btn" class="btn-secondary" onclick="toggleLayout()"
               style="margin-top:12px;width:100%;display:none">
         ⚡ Santral Simülasyonu
@@ -116,6 +121,18 @@
     <div id="map"></div>
     <div id="draw-hint">Köşe eklemek için tıkla · Tamamlamak için çift tıkla</div>
     <div id="vertex-count" class="vertex-count"></div>
+
+    <div id="grid-hint" style="display:none;position:absolute;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(15,30,40,.85);color:#fff;padding:6px 12px;border-radius:14px;font-size:12px;z-index:5;pointer-events:none"></div>
+
+    <div id="grid-legend" style="display:none;position:absolute;bottom:16px;right:16px;background:rgba(15,30,40,.85);color:#fff;padding:8px 10px;border-radius:8px;font-size:11px;z-index:5;line-height:1.7">
+      <div style="font-weight:600;margin-bottom:4px;opacity:.8">TRAFO VOLTAJI</div>
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#e53935;border:1px solid #fff;vertical-align:middle"></span> ≥300 kV</div>
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#ff9800;border:1px solid #fff;vertical-align:middle"></span> 150–299 kV</div>
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#4caf50;border:1px solid #fff;vertical-align:middle"></span> 50–149 kV</div>
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#4da6ff;border:1px solid #fff;vertical-align:middle"></span> &lt;50 kV</div>
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#9aa0a6;border:1px solid #fff;vertical-align:middle"></span> bilinmiyor</div>
+      <div style="margin-top:5px;border-top:1px solid rgba(255,255,255,.15);padding-top:5px">⚡ <span style="display:inline-block;width:16px;height:0;border-top:2px dashed #ffe27a;vertical-align:middle"></span> en yakın trafoya bağlantı (önizleme)</div>
+    </div>
 
     <div id="legend" style="display:none">
       <h4>Uygunluk Skoru</h4>

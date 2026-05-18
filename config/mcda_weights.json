@@ -6,12 +6,12 @@
     "baki": 0.03,
     "golge": 0.03,
     "arazi": 0.03,
-    "sebeke": 0.28,
-    "erisim": 0.03,
+    "sebeke": 0.2574,
+    "erisim": 0.0526,
     "yasal": 0.12
   },
   "calibrated": true,
-  "calibrated_at": "2026-05-08T18:47:16.523301+00:00",
+  "calibrated_at": "2026-05-18T14:51:52.828571+00:00",
   "n_sites": 12,
   "notes": "Otomatik kalibrasyon — 12 pilot lokasyon."
 }

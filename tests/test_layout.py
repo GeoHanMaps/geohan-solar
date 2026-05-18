@@ -66,6 +66,37 @@ def no_osm(monkeypatch):
 
     monkeypatch.setattr("app.services.layout.ox.features_from_point", _raise)
     monkeypatch.setattr("app.services.layout.ox.graph_from_point", _raise)
+    monkeypatch.setattr("app.services.routing.ox.graph_from_point", _raise)
+
+
+@pytest.fixture
+def osm_one_sub(monkeypatch):
+    """Tek gerçek trafo döndüren OSM stub'ı (154 kV, ~tiff'in doğusu).
+
+    features_from_point: substation tag → 1 satır; line tag → boş.
+    graph_from_point: erişim yolu graceful skip için exception.
+    """
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    sub = gpd.GeoDataFrame(
+        {"voltage": ["154000"], "name": ["Test TM"]},
+        geometry=[Point(35.02, 39.005)], crs="EPSG:4326",
+    )
+    empty = gpd.GeoDataFrame({"name": []}, geometry=[], crs="EPSG:4326")
+
+    def _features(*a, **kw):
+        tags = kw.get("tags") or (a[1] if len(a) > 1 else {})
+        if "substation" in str(tags):
+            return sub
+        return empty
+
+    def _raise(*a, **kw):
+        raise ConnectionError("no graph in tests")
+
+    monkeypatch.setattr("app.services.layout.ox.features_from_point", _features)
+    monkeypatch.setattr("app.services.layout.ox.graph_from_point", _raise)
+    monkeypatch.setattr("app.services.routing.ox.graph_from_point", _raise)
 
 
 # ── Yardımcı ──────────────────────────────────────────────────────────────────
@@ -194,6 +225,52 @@ def test_generate_disk_cache(tmp_path, tiff_path, no_osm):
         data_dir=str(tmp_path),
     )
     assert json.dumps(r1["summary"], sort_keys=True) == json.dumps(r2["summary"], sort_keys=True)
+
+
+def test_interconnect_road_route(tiff_path, osm_one_sub, monkeypatch):
+    """Gerçek trafo + yol bulundu → route_method='road'; çizgi ve km
+    doğrudan routing servisinden (tek kaynak, yeniden-sarma yok)."""
+    fake = ([[35.012, 39.005], [35.016, 39.005], [35.02, 39.005]], 3.0)
+    monkeypatch.setattr(lay, "_road_route", lambda *a, **k: fake)
+
+    result = _run(tiff_path)
+    s = result["summary"]
+    assert s["synthetic_grid"] is False
+    assert s["route_method"] == "road"
+
+    feat = _layers(result)["interconnect_route"][0]
+    coords = feat["geometry"]["coordinates"]
+    # routing coords doğrudan kullanılır (uç noktalar dahil) — 3 nokta
+    assert len(coords) == 3
+    assert feat["properties"]["route_method"] == "road"
+    assert s["interconnect_km"] == 3.0
+    assert s["interconnect_capex_usd"] == round(3.0 * lay.USD_PER_KM_LINE, 0)
+
+
+def test_interconnect_lroute_fallback(tiff_path, osm_one_sub, monkeypatch):
+    """Gerçek trafo var ama yol bulunamadı → L-route yedeği,
+    route_method='lroute', 3 nokta, synthetic=False."""
+    monkeypatch.setattr(lay, "_road_route", lambda *a, **k: None)
+
+    result = _run(tiff_path)
+    s = result["summary"]
+    assert s["synthetic_grid"] is False
+    assert s["route_method"] == "lroute"
+
+    feat = _layers(result)["interconnect_route"][0]
+    assert len(feat["geometry"]["coordinates"]) == 3
+    assert feat["properties"]["route_method"] == "lroute"
+    assert feat["properties"]["synthetic"] is False
+
+
+def test_synthetic_route_method(tiff_path, no_osm):
+    """OSM yok → synthetic_grid, route_method='synthetic', 3-nokta L."""
+    result = _run(tiff_path)
+    s = result["summary"]
+    assert s["synthetic_grid"] is True
+    assert s["route_method"] == "synthetic"
+    feat = _layers(result)["interconnect_route"][0]
+    assert feat["properties"]["route_method"] == "synthetic"
 
 
 def test_summary_fields_present(tiff_path, no_osm):

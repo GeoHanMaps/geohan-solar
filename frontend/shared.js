@@ -85,7 +85,18 @@ async function doRegister() {
 async function fetchMe() {
   try {
     const r = await apiFetch('/api/v1/auth/me');
-    if (!r.ok) { currentUser = null; localStorage.removeItem('geohan_user'); return; }
+    if (!r.ok) {
+      // /auth/me yalnız DB-user kabul eder; legacy/admin token reddedilir.
+      // Geçerli token varsa minimal admin oturumu kur — okuma uçları
+      // (get_current_user) admin'i kabul eder, kredi uçları null-tolerant.
+      if (authToken) {
+        currentUser = { email: 'admin', admin: true };
+        localStorage.setItem('geohan_user', JSON.stringify(currentUser));
+      } else {
+        currentUser = null; localStorage.removeItem('geohan_user');
+      }
+      return;
+    }
     currentUser = await r.json();
     localStorage.setItem('geohan_user', JSON.stringify(currentUser));
   } catch { currentUser = null; }

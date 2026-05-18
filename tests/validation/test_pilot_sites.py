@@ -113,14 +113,22 @@ class TestPilotSites:
                 f"{site_id} GHI skoru 100 değil: {result['scores']['ghi']}"
             )
 
-    def test_remote_sites_grid_zero(self):
-        """Uzak şebeke siteleri sebeke skoru 0 olmalı (>30km)."""
-        for site_id in ("niamey_ne", "tabuk_sa"):
-            site = _site_by_id(site_id)
-            result = _run_mcda(site["inputs"])
-            assert result["scores"]["sebeke"] == 0, (
-                f"{site_id} sebeke skoru beklenen 0, alınan: {result['scores']['sebeke']}"
-            )
+    def test_remote_sites_grid_penalised(self):
+        """Sprint 13 — yol-metriği: çok uzak şebeke ağır cezalı.
+
+        Niamey (~84 km yol) far=55 üstü → sebeke=0. Tabuk (~46 km yol)
+        sıfır değil ama ağır baskılı (<15) — 46 km bağlantı kurulabilir
+        ama ekonomik tavana yakın (eski düz-çizgi '>30km→0' artığı değil).
+        """
+        niamey = _run_mcda(_site_by_id("niamey_ne")["inputs"])
+        assert niamey["scores"]["sebeke"] == 0, (
+            f"niamey_ne sebeke beklenen 0, alınan: {niamey['scores']['sebeke']}"
+        )
+        tabuk = _run_mcda(_site_by_id("tabuk_sa")["inputs"])
+        assert 0 < tabuk["scores"]["sebeke"] < 15, (
+            f"tabuk_sa sebeke ağır-cezalı (0,15) beklenir, alınan: "
+            f"{tabuk['scores']['sebeke']}"
+        )
 
     def test_bavaria_ghi_zero(self):
         """Bavaria ve Schwarzwald GHI skoru 0 olmalı (GHI < 1200)."""

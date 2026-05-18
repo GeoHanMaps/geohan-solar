@@ -26,6 +26,7 @@ from pyproj import Transformer
 from app.schemas import PanelTech, TrackingType
 from app.services import capacity as cap_svc
 from app.services import electrical as elec_svc
+from app.services import routing
 from app.services.grid import _reliability_to_km
 
 # ── Modül sabitleri ────────────────────────────────────────────────────────────
@@ -80,6 +81,20 @@ def _parse_voltage_kv(raw) -> Optional[float]:
 def _utm_epsg(lat: float, lon: float) -> int:
     zone = int((lon + 180) / 6) + 1
     return 32600 + zone if lat >= 0 else 32700 + zone
+
+
+def _road_route(
+    p1_lon: float, p1_lat: float, p2_lon: float, p2_lat: float
+) -> Optional[tuple[list[list[float]], float]]:
+    """Ortak routing servisine ince sarmalayıcı (tek mesafe kaynağı).
+
+    Döner: ``(coords[[lon,lat],...], km)`` (uç noktalar dahil) | ``None``
+    (yol yok / ağ yok → fallback). Skor + finansal + sim aynı algoritma.
+    """
+    coords, km, method = routing.route(p1_lat, p1_lon, p2_lat, p2_lon)
+    if method == "road" and coords:
+        return coords, km
+    return None
 
 
 def _buildable_mask(data: np.ndarray) -> np.ndarray:
@@ -213,7 +228,9 @@ def _osm_context(
 
     Returns:
         (features, plant_sub_wgs84, interconnect_km, interconnect_capex_usd,
-         target_kv, synthetic_grid)
+         target_kv, synthetic_grid, route_method)
+    route_method: "road" (yol ağı), "lroute" (Manhattan yedek),
+    "synthetic" (gerçek trafo yok) | None.
     Graceful degrade: OSM çağrısı başarısız olursa ilgili feature atlanır.
     """
     features: list = []
@@ -222,6 +239,7 @@ def _osm_context(
     interconnect_km = 0.0
     interconnect_capex_usd = 0.0
     plant_sub_wgs84: Optional[Point] = None
+    route_method: Optional[str] = None
 
     min_kv = _min_grid_kv(country_code)
     cx_utm, cy_utm = to_utm.transform(lon_c, lat_c)
@@ -304,38 +322,51 @@ def _osm_context(
         # Sentetik hedef: polygon centroid'inden doğuya (basit yön)
         target_sub_utm = Point(cx_utm + est_km * 1000, cy_utm)
 
-    # ── Şalt (POC) ───────────────────────────────────────────────────
+    # ── Şalt (POC) + bağlantı güzergâhı ──────────────────────────────
     poc_utm = _nearest_boundary_vertex(setback_utm, target_sub_utm)
 
     if poc_utm is not None:
-        # Mühendislik güzergâhı: diyagonal değil, kardinal koridor (L-route) —
-        # POC → dirsek (hedef X, POC Y) → hedef. Manhattan uzunluk gerçek
-        # kablo serim koridoruna (yol/parsel kenarı) daha yakın.
-        dx = abs(poc_utm.x - target_sub_utm.x)
-        dy = abs(poc_utm.y - target_sub_utm.y)
-        interconnect_km = (dx + dy) / 1000.0
-        interconnect_capex_usd = interconnect_km * USD_PER_KM_LINE
-
         poc_lon, poc_lat = from_utm.transform(poc_utm.x, poc_utm.y)
-        plant_sub_wgs84 = Point(poc_lon, poc_lat)
-        bend_lon, bend_lat = from_utm.transform(target_sub_utm.x, poc_utm.y)
         tgt_lon, tgt_lat = from_utm.transform(target_sub_utm.x, target_sub_utm.y)
+        plant_sub_wgs84 = Point(poc_lon, poc_lat)
+
+        route = None
+        if not synthetic_grid:
+            route = _road_route(poc_lon, poc_lat, tgt_lon, tgt_lat)
+
+        if route is not None:
+            # Yol ağı güzergâhı — gerçek rota uzunluğu CAPEX'i belirler
+            # (kullanıcı kararı: maliyet etkilensin, düz çizgi değil).
+            # routing.route uç noktaları (POC, hedef) zaten içerir +
+            # snap konnektörlerini km'ye katar → tek kaynak, çift sayım yok.
+            road_coords, interconnect_km = route
+            line_coords = [[round(x, 6), round(y, 6)] for x, y in road_coords]
+            route_method = "road"
+        else:
+            # Yol bulunamadı / sentetik şebeke → kardinal koridor (L-route)
+            # yedeği. Manhattan uzunluk; route_method ile şeffaf işaretlenir.
+            dx = abs(poc_utm.x - target_sub_utm.x)
+            dy = abs(poc_utm.y - target_sub_utm.y)
+            interconnect_km = (dx + dy) / 1000.0
+            bend_lon, bend_lat = from_utm.transform(target_sub_utm.x, poc_utm.y)
+            line_coords = [
+                [round(poc_lon, 6), round(poc_lat, 6)],
+                [round(bend_lon, 6), round(bend_lat, 6)],
+                [round(tgt_lon, 6), round(tgt_lat, 6)],
+            ]
+            route_method = "synthetic" if synthetic_grid else "lroute"
+
+        interconnect_capex_usd = interconnect_km * USD_PER_KM_LINE
 
         features.append({
             "type": "Feature",
-            "geometry": {
-                "type": "LineString",
-                "coordinates": [
-                    [round(poc_lon, 6), round(poc_lat, 6)],
-                    [round(bend_lon, 6), round(bend_lat, 6)],
-                    [round(tgt_lon, 6), round(tgt_lat, 6)],
-                ],
-            },
+            "geometry": {"type": "LineString", "coordinates": line_coords},
             "properties": {
                 "layer": "interconnect_route",
                 "km": round(interconnect_km, 2),
                 "capex_usd": round(interconnect_capex_usd, 0),
                 "synthetic": synthetic_grid,
+                "route_method": route_method,
             },
         })
         # Seçilen (hedef) trafo — frontend animasyon için ayrı etiket
@@ -383,7 +414,8 @@ def _osm_context(
     except Exception:
         pass
 
-    return features, plant_sub_wgs84, interconnect_km, interconnect_capex_usd, target_kv, synthetic_grid
+    return (features, plant_sub_wgs84, interconnect_km,
+            interconnect_capex_usd, target_kv, synthetic_grid, route_method)
 
 
 def _empty_result() -> dict:
@@ -395,6 +427,7 @@ def _empty_result() -> dict:
             "interconnect_km": 0.0, "interconnect_capex_usd": 0.0,
             "target_substation_kv": None,
             "slope_assumed": True, "synthetic_grid": False,
+            "route_method": None,
         },
         "geojson": {"type": "FeatureCollection", "features": []},
     }
@@ -532,7 +565,7 @@ def _compute(
     (
         osm_feats, plant_sub_wgs84,
         interconnect_km, interconnect_capex_usd,
-        target_kv, synthetic_grid,
+        target_kv, synthetic_grid, route_method,
     ) = _osm_context(lat_c, lon_c, setback_utm, to_utm, from_utm, country_code)
 
     features.extend(osm_feats)
@@ -568,6 +601,7 @@ def _compute(
         "target_substation_kv": target_kv,
         "slope_assumed": True,
         "synthetic_grid": synthetic_grid,
+        "route_method": route_method,
         "electrical": elec,
     }
 

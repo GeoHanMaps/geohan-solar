@@ -60,34 +60,42 @@ def _grid_connection_cost_usd(grid_km: float, total_mw: float, cfg: dict) -> dic
     }
 
 
-def _logistics_cost_tl(
-    road_km: float,
+def _logistics_cost_usd(
+    haul_km: float,
     total_mw: float,
     cfg: dict,
-    usd_tl: float,
 ) -> dict:
+    """Lojistik (yakıt + erişim yolu iyileştirme) — USD, global.
+
+    haul_km = yol-rotalı taşıma mesafesi (şebeke koridoru + erişim spuru).
+    Mazot fiyatı ülke-bazlı USD (`diesel_usd_per_liter`); ülke verisi
+    yoksa global ortalama 1.20 $/L. Sonuç IRR/geri ödemeye dahildir.
+    """
     logistics_factor = cfg.get("logistics_factor", 1.0)
     truck_trips = math.ceil(12 * logistics_factor * total_mw)
 
-    fuel_l_per_100km = 32.0
-    diesel_tl_per_l = 42.0
-    round_trip_km = road_km * 2
+    fuel_l_per_100km = 35.0
+    diesel_usd_per_l = float(cfg.get("diesel_usd_per_liter", 1.20))
+    round_trip_km = haul_km * 2
     fuel_per_trip_l = round_trip_km * fuel_l_per_100km / 100
     fuel_total_l = truck_trips * fuel_per_trip_l
-    fuel_cost_tl = fuel_total_l * diesel_tl_per_l
+    fuel_cost_usd = fuel_total_l * diesel_usd_per_l
 
-    road_improvement_tl = 0.0
-    if road_km > 2:
-        road_improvement_tl = min(road_km, 20) * 800_000 * logistics_factor
+    road_improvement_usd = 0.0
+    if haul_km > 2:
+        rd_per_km = cfg.get("road_improvement_usd_per_km", 25_000)
+        road_improvement_usd = min(haul_km, 20) * rd_per_km * logistics_factor
 
-    total_tl = fuel_cost_tl + road_improvement_tl
+    total_usd = fuel_cost_usd + road_improvement_usd
     return {
         "truck_trips": truck_trips,
-        "road_km": round(road_km, 1),
+        "road_km": round(haul_km, 1),
+        "haul_km": round(haul_km, 1),
+        "diesel_usd_per_liter": round(diesel_usd_per_l, 2),
         "fuel_liters": round(fuel_total_l, 0),
-        "fuel_cost_tl": round(fuel_cost_tl, 0),
-        "road_improvement_tl": round(road_improvement_tl, 0),
-        "total_tl": round(total_tl, 0),
+        "fuel_cost_usd": round(fuel_cost_usd, 0),
+        "road_improvement_usd": round(road_improvement_usd, 0),
+        "total_usd": round(total_usd, 0),
     }
 
 
@@ -141,12 +149,17 @@ def calculate(
     base_investment_usd = total_mw * epc_per_mw
 
     grid_cost = _grid_connection_cost_usd(grid_km, total_mw, cfg)
-    logistics = _logistics_cost_tl(road_km, total_mw, cfg, usd_tl)
+    # Taşıma mesafesi = şebeke yol-rotası koridoru + erişim spuru.
+    haul_km = grid_km + road_km
+    logistics = _logistics_cost_usd(haul_km, total_mw, cfg)
 
     financing_rate = cfg.get("financing_rate", 0.10)
 
-    total_investment_usd = base_investment_usd + grid_cost["total_usd"]
-    total_investment_tl = total_investment_usd * usd_tl + logistics["total_tl"]
+    # Lojistik artık CAPEX'in parçası → IRR/geri ödemeye yansır.
+    total_investment_usd = (
+        base_investment_usd + grid_cost["total_usd"] + logistics["total_usd"]
+    )
+    total_investment_tl = total_investment_usd * usd_tl
 
     # Annual revenue in both currencies
     ppa_usd = cfg.get("ppa_usd_per_kwh", 0.045)

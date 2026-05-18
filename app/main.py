@@ -82,7 +82,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-from app.routers.maps import router_maps, router_boundaries
+from app.routers.maps import router_maps, router_boundaries, router_grid
 
 app.include_router(auth.router)
 app.include_router(credits.router)
@@ -90,6 +90,7 @@ app.include_router(analyses.router)
 app.include_router(batch.router)
 app.include_router(router_maps)
 app.include_router(router_boundaries)
+app.include_router(router_grid)
 
 _frontend_dir = Path(__file__).parent.parent / "frontend"
 

@@ -73,10 +73,12 @@ class GridConnectionCost(BaseModel):
 class LogisticsCost(BaseModel):
     truck_trips:          int
     road_km:              float
+    haul_km:              float
+    diesel_usd_per_liter: float
     fuel_liters:          float
-    fuel_cost_tl:         float
-    road_improvement_tl:  float
-    total_tl:             float
+    fuel_cost_usd:        float
+    road_improvement_usd: float
+    total_usd:            float
 
 
 class FinancialResult(BaseModel):
@@ -329,6 +331,7 @@ class LayoutSummary(BaseModel):
     target_substation_kv: Optional[float] = None
     slope_assumed: bool = False
     synthetic_grid: bool = False
+    route_method: Optional[str] = None
     electrical: Optional[ElectricalSummary] = None
 
 

@@ -66,6 +66,8 @@ function initMap() {
   map.on('click', onMapClick);
   map.on('dblclick', onMapDblClick);
   map.on('contextmenu', onMapDblClick);
+  map.on('moveend', refreshGridSubs);
+  map.on('load', setupGridLayer);
 }
 
 function changeBasemap(name) {
@@ -91,9 +93,12 @@ function changeBasemap(name) {
   map.on('click', onMapClick);
   map.on('dblclick', onMapDblClick);
   map.on('contextmenu', onMapDblClick);
+  map.on('moveend', refreshGridSubs);
   map.on('load', () => {
     if (currentPolygon) drawPolygonOnMap(currentPolygon);
     if (hadHeatmap) loadHeatmap(currentMapId);
+    _gridLastKey = '';
+    setupGridLayer();
   });
 }
 
@@ -154,6 +159,7 @@ function finishPolygon() {
   document.getElementById('analyse-btn').disabled = false;
   showPolygonArea(polygonAreaHa(currentPolygon) / 100);
   setLayoutBtn('locked');
+  updateGridCable();   // seçilen alan → en yakın trafoya ⚡ kablo önizleme
 }
 
 function drawPreview(final = false) {
@@ -195,6 +201,7 @@ function clearPolygon() {
   if (map.getSource('polygon'))        map.removeSource('polygon');
   removeHeatmap();
   removeLayoutLayers();
+  clearGridCable();
   document.getElementById('clear-btn').style.display = 'none';
   document.getElementById('vertex-count').style.display = 'none';
   document.getElementById('analyse-btn').disabled = true;
@@ -672,6 +679,7 @@ function removeLayoutLayers() {
   document.getElementById('layout-section').style.display = 'none';
   document.getElementById('lyt-elec').style.display = 'none';
   document.getElementById('lyt-sld').innerHTML = '';
+  if (typeof updateGridCable === 'function') updateGridCable();
 }
 
 // Buton durumu: 'hidden' (poligon yok) | 'locked' (poligon var, ısı haritası yok)
@@ -725,6 +733,7 @@ async function toggleLayout() {
 
 function addLayoutLayers(geojson, summary, singleLineSvg) {
   removeLayoutLayers();
+  clearGridCable();   // premium sim kendi yol-rotalı kablosunu çizer
   map.addSource('lyt-src', { type: 'geojson', data: geojson });
 
   const layer = (id, type, filter, paint, lyt) => {
@@ -855,6 +864,221 @@ function onAuthChanged() {
   if (!isAuthed()) {
     openAuthModal('login');
   }
+}
+
+// ── Canlı trafo keşif katmanı (kredisiz, premium ısı haritasından bağımsız) ──
+let _gridLastKey = '';
+let _gridOn = true;
+let _gridFeatures = [];      // viewport'taki trafo feature'ları (cable için)
+let _gridAnimId = null;      // ⚡ akış rAF
+let _gridFlash = [];         // ⚡ HTML marker'ları
+
+// Voltaj rengine göre trafo ikonu (canvas → addImage). 5 sınıf.
+const _TX_ICONS = [
+  ['tx-grey', '#9aa0a6'], ['tx-blue', '#4da6ff'], ['tx-green', '#4caf50'],
+  ['tx-orange', '#ff9800'], ['tx-red', '#e53935'],
+];
+
+function _txIconImage(color) {
+  const s = 48, c = document.createElement('canvas');
+  c.width = s; c.height = s;
+  const x = c.getContext('2d');
+  x.beginPath(); x.arc(s / 2, s / 2, 20, 0, 7); x.fillStyle = color; x.fill();
+  x.lineWidth = 3; x.strokeStyle = '#fff'; x.stroke();
+  // IEC trafo glifi — iki iç içe halka (beyaz)
+  x.strokeStyle = '#fff'; x.lineWidth = 3.4;
+  x.beginPath(); x.arc(s / 2 - 5.5, s / 2, 8, 0, 7); x.stroke();
+  x.beginPath(); x.arc(s / 2 + 5.5, s / 2, 8, 0, 7); x.stroke();
+  return x.getImageData(0, 0, s, s);
+}
+
+function _ensureTxImages() {
+  for (const [id, col] of _TX_ICONS)
+    if (!map.hasImage(id)) map.addImage(id, _txIconImage(col), { pixelRatio: 2 });
+}
+
+function setupGridLayer() {
+  if (!map) return;
+  _ensureTxImages();
+  if (!map.getSource('gridsubs-src')) {
+    map.addSource('gridsubs-src', {
+      type: 'geojson', data: { type: 'FeatureCollection', features: [] },
+    });
+    map.addSource('gridcable-src', {
+      type: 'geojson', data: { type: 'FeatureCollection', features: [] },
+    });
+
+    // Kablo: dış parıltı + kesikli enerji hattı (trafonun ALTINDA çizilir)
+    map.addLayer({
+      id: 'gridcable-glow', type: 'line', source: 'gridcable-src',
+      layout: { 'line-cap': 'round' },
+      paint: { 'line-color': '#ffd84d', 'line-width': 9, 'line-blur': 6, 'line-opacity': 0.22 },
+    });
+    map.addLayer({
+      id: 'gridcable-line', type: 'line', source: 'gridcable-src',
+      layout: { 'line-cap': 'round' },
+      paint: {
+        'line-color': '#ffe27a', 'line-width': 2.5,
+        'line-dasharray': [1.5, 1.6], 'line-opacity': 0.95,
+      },
+    });
+
+    // Trafo — voltaj rengine göre ikon
+    map.addLayer({
+      id: 'gridsubs-ic', type: 'symbol', source: 'gridsubs-src',
+      layout: {
+        'icon-image': ['step', ['coalesce', ['get', 'kv'], -1],
+          'tx-grey', 0, 'tx-blue', 50, 'tx-green', 150, 'tx-orange', 300, 'tx-red'],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 9, 0.34, 14, 0.62],
+        'icon-allow-overlap': true, 'icon-ignore-placement': true,
+      },
+    });
+    map.on('click', 'gridsubs-ic', (e) => {
+      const p = e.features[0].properties || {};
+      const kv = (p.kv === undefined || p.kv === null || p.kv === '')
+        ? 'bilinmiyor' : `${p.kv} kV`;
+      new maplibregl.Popup({ maxWidth: '240px' })
+        .setLngLat(e.lngLat)
+        .setHTML(`<b>${p.name || 'Trafo merkezi'}</b><br>Voltaj: ${kv}`
+          + `<br><span style="opacity:.6;font-size:11px">OSM power=substation</span>`)
+        .addTo(map);
+    });
+    map.on('mouseenter', 'gridsubs-ic', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'gridsubs-ic', () => { map.getCanvas().style.cursor = ''; });
+  }
+  const lg = document.getElementById('grid-legend');
+  if (lg) lg.style.display = _gridOn ? 'block' : 'none';
+  refreshGridSubs();
+}
+
+// ── Kablo + akan ⚡ elektrik (keşif modu; premium sim'den bağımsız) ──
+function _clearGridFlow() {
+  if (_gridAnimId) { cancelAnimationFrame(_gridAnimId); _gridAnimId = null; }
+  for (const m of _gridFlash) m.remove();
+  _gridFlash = [];
+}
+
+function clearGridCable() {
+  _clearGridFlow();
+  const s = map && map.getSource('gridcable-src');
+  if (s) s.setData({ type: 'FeatureCollection', features: [] });
+}
+
+function _polyCentroid(geom) {
+  // Polygon → coords[0]; MultiPolygon → coords[0][0]. İlk dış halkaya in.
+  let ring = geom.coordinates[0];
+  while (Array.isArray(ring[0]) && Array.isArray(ring[0][0])) ring = ring[0];
+  let sx = 0, sy = 0, n = ring.length - 1;       // son nokta = ilk (kapanış)
+  if (n < 1) return ring[0];
+  for (let i = 0; i < n; i++) { sx += ring[i][0]; sy += ring[i][1]; }
+  return [sx / n, sy / n];
+}
+
+function _startGridFlow(coords) {
+  _clearGridFlow();
+  if (!coords || coords.length < 2) return;
+  const A = coords[0], B = coords[1];
+  const N = 3, PERIOD = 6.0;                      // yavaş yavaş akan elektrik
+  for (let i = 0; i < N; i++) {
+    const el = Object.assign(document.createElement('div'),
+      { className: 'grid-flash', textContent: '⚡' });
+    _gridFlash.push(new maplibregl.Marker({ element: el, anchor: 'center' })
+      .setLngLat(A).addTo(map));
+  }
+  let t0 = null;
+  function frame(ts) {
+    if (!t0) t0 = ts;
+    const base = ((ts - t0) / 1000 % PERIOD) / PERIOD;
+    for (let i = 0; i < N; i++) {
+      const t = (base + i / N) % 1;
+      _gridFlash[i].setLngLat([A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1])]);
+    }
+    _gridAnimId = requestAnimationFrame(frame);
+  }
+  _gridAnimId = requestAnimationFrame(frame);
+}
+
+function updateGridCable() {
+  const s = map && map.getSource('gridcable-src');
+  if (!s) return;
+  // Premium sim açık veya seçim/trafo yoksa keşif kablosu gösterilmez
+  if (!_gridOn || layoutVisible || !currentPolygon || !_gridFeatures.length) {
+    clearGridCable();
+    return;
+  }
+  const c = _polyCentroid(currentPolygon);
+  let best = null, bestD = Infinity;
+  for (const f of _gridFeatures) {
+    const g = f.geometry && f.geometry.coordinates;
+    if (!g) continue;
+    const dx = g[0] - c[0], dy = g[1] - c[1], d = dx * dx + dy * dy;
+    if (d < bestD) { bestD = d; best = g; }
+  }
+  if (!best) { clearGridCable(); return; }
+  s.setData({
+    type: 'Feature',
+    geometry: { type: 'LineString', coordinates: [c, best] },
+    properties: {},
+  });
+  _startGridFlow([c, best]);
+}
+
+async function refreshGridSubs() {
+  const src = map && map.getSource('gridsubs-src');
+  if (!src) return;
+  const hint = document.getElementById('grid-hint');
+  const empty = { type: 'FeatureCollection', features: [] };
+
+  if (!_gridOn || !isAuthed()) {
+    src.setData(empty);
+    _gridFeatures = []; updateGridCable();
+    if (hint) hint.style.display = 'none';
+    return;
+  }
+  if (map.getZoom() < 8) {
+    src.setData(empty);
+    _gridFeatures = []; updateGridCable();
+    _gridLastKey = '';
+    if (hint) { hint.textContent = '🔌 Trafoları görmek için biraz yakınlaşın'; hint.style.display = 'block'; }
+    return;
+  }
+
+  const b = map.getBounds();
+  const bounds = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  const bbox = bounds.map(v => v.toFixed(4)).join(',');
+  const key = bounds.map(v => v.toFixed(2)).join(',');
+  if (key === _gridLastKey) return;
+  _gridLastKey = key;
+
+  try {
+    const r = await apiFetch(`/api/v1/grid/substations?bbox=${bbox}`);
+    if (!r.ok) { _gridLastKey = ''; return; }
+    const fc = await r.json();
+    if (fc.capped) {
+      src.setData(empty);
+      _gridFeatures = []; updateGridCable();
+      _gridLastKey = '';
+      if (hint) { hint.textContent = '🔌 Trafoları görmek için yakınlaşın'; hint.style.display = 'block'; }
+      return;
+    }
+    _gridFeatures = fc.features || [];
+    src.setData({ type: 'FeatureCollection', features: _gridFeatures });
+    updateGridCable();
+    if (hint) {
+      hint.textContent = fc.count ? `🔌 ${fc.count} trafo` : '🔌 Bu alanda trafo yok';
+      hint.style.display = 'block';
+    }
+  } catch {
+    _gridLastKey = '';  // ağ hatası — bir sonraki harekette tekrar dene
+  }
+}
+
+function toggleGridLayer(on) {
+  _gridOn = on;
+  _gridLastKey = '';
+  const lg = document.getElementById('grid-legend');
+  if (lg) lg.style.display = on ? 'block' : 'none';
+  refreshGridSubs();
 }
 
 // ── Init ───────────────────────────────────────────────────────────

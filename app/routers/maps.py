@@ -34,6 +34,7 @@ HEATMAP_COST = 5
 
 router_maps       = APIRouter(prefix="/api/v1/maps",       tags=["maps"])
 router_boundaries = APIRouter(prefix="/api/v1/boundaries", tags=["boundaries"])
+router_grid       = APIRouter(prefix="/api/v1/grid",       tags=["grid"])
 
 _oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/token")
 
@@ -205,6 +206,37 @@ def get_layout(map_id: str, token: str = Depends(_oauth2),
         geojson=result["geojson"],
         single_line_svg=svg,
     )
+
+
+# ─── Şebeke keşif endpointi (kredisiz) ────────────────────────────────────────
+
+@router_grid.get("/substations", summary="Viewport trafo keşif katmanı (kredisiz)")
+@limiter.limit(settings.rate_limit_default)
+def grid_substations(
+    request: Request,
+    bbox: str = Query(..., description="minlon,minlat,maxlon,maxlat"),
+    _: str = Depends(get_current_user),
+):
+    """Harita görünümündeki OSM trafolarını GeoJSON döner. Premium ısı
+    haritasından bağımsız; kredi düşülmez. Çok geniş bbox → capped."""
+    try:
+        parts = [float(x) for x in bbox.split(",")]
+        if len(parts) != 4:
+            raise ValueError
+        minlon, minlat, maxlon, maxlat = parts
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail="bbox formatı: minlon,minlat,maxlon,maxlat"
+        )
+
+    from app.services import grid
+    res = grid.substations_in_bbox(minlon, minlat, maxlon, maxlat)
+    return {
+        "type": "FeatureCollection",
+        "capped": res["capped"],
+        "count": res["count"],
+        "features": res["features"],
+    }
 
 
 # ─── Sınır endpointleri ───────────────────────────────────────────────────────

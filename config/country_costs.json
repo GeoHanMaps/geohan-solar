@@ -15,7 +15,9 @@
       "permit_years": "Lisans/izin süreci (yıl)",
       "grid_reliability": "Şebeke güvenilirliği 0-1 (1=kesintisiz)",
       "logistics_factor": "Uzak lokasyon lojistik çarpanı (1.0 = normal, 2.0 = çok uzak)",
-      "opex_usd_per_mw_year": "Yıllık O&M maliyeti (USD/MW/yıl) — gelişmiş piyasa: $12,000, gelişmekte olan: $7,000"
+      "opex_usd_per_mw_year": "Yıllık O&M maliyeti (USD/MW/yıl) — gelişmiş piyasa: $12,000, gelişmekte olan: $7,000",
+      "diesel_usd_per_liter": "Mazot fiyatı (USD/L) — lojistik yakıt maliyeti; ülke verisi yoksa global ortalama ~1.20",
+      "road_detour_factor": "Düz-çizgi→yol fallback çarpanı (rota ağ çağrısı başarısızsa)"
     }
   },
 
@@ -33,6 +35,8 @@
     "permit_years": 2,
     "grid_reliability": 0.75,
     "logistics_factor": 1.0,
+    "diesel_usd_per_liter": 1.20,
+    "road_detour_factor": 1.3,
     "opex_usd_per_mw_year": 7000
   },
 

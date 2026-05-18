@@ -24,7 +24,9 @@ MAX_W = 0.40
 
 # Domain-expert minimum floors: fiziksel olarak kritik kriterler asla sıfıra düşmemeli.
 # egim: inşaat maliyeti ve arazi stabilitesi için kritik (≥ %8)
-# yasal: yasal engellenme tam kör nokta yaratır (≥ %6)
+# yasal: yasal engellenme tam kör nokta yaratır. Sprint 13: taban %6→%12
+#        — yol-metriğine geçişte SLSQP yasal'ı %7.5'e düşürdü; turnkey
+#        üründe yasal riski hafife almak kabul edilemez (AHP uzman %15.2).
 # sebeke: şebeke bağlantısı olmadan proje hayata geçemez (≥ %8)
 CRIT_BOUNDS: dict[str, tuple[float, float]] = {
     "egim":   (0.08, 0.40),
@@ -34,7 +36,7 @@ CRIT_BOUNDS: dict[str, tuple[float, float]] = {
     "arazi":  (0.03, 0.12),
     "sebeke": (0.08, 0.35),
     "erisim": (0.03, 0.20),
-    "yasal":  (0.06, 0.25),
+    "yasal":  (0.12, 0.25),
 }
 
 _WEIGHTS_FILE = Path(__file__).parent.parent.parent / "config" / "mcda_weights.json"
@@ -113,6 +115,13 @@ def calibrate(pilot_results: list[dict], save: bool = True) -> dict[str, float]:
     w_opt = w_opt / w_opt.sum()
 
     calibrated = {c: round(float(w), 4) for c, w in zip(CRITERIA, w_opt)}
+    # 4-haneye yuvarlama toplamı 1.0'dan ±birkaç 1e-4 kaydırabilir
+    # (özellikle aktif alt-sınırlarda). Kalan farkı en büyük ağırlığa
+    # ekleyerek toplam tam 1.0 garanti edilir.
+    drift = round(1.0 - sum(calibrated.values()), 4)
+    if drift:
+        kmax = max(calibrated, key=calibrated.get)
+        calibrated[kmax] = round(calibrated[kmax] + drift, 4)
 
     if save:
         save_weights(calibrated, n_sites=len(rows))
