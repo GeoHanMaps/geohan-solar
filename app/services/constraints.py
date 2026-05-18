@@ -38,7 +38,7 @@ import osmnx as ox
 
 from app.config import settings
 from app.services import cache
-from app.services.heatmap import _auto_resolution, _terrain_raster
+from app.services.heatmap import _terrain_raster
 from app.services.legal import _MIL_HARD, _WDPA_HARD_IUCN, _norm_iucn, _rules_for
 
 # Trafo keşif katmanıyla aynı konvansiyon — kıta-ölçek dump'ı önler.
@@ -46,6 +46,13 @@ BBOX_MAX_DEG = 1.6
 
 # bbox cache snap ızgarası (°) — küçük pan'larda cache isabeti yüksek.
 _SNAP = 0.05
+
+# Maske GEE çözünürlüğü — heatmap'in 250m tabanından AYRI: yasak maske
+# "tam burada kurulur mu" sorusudur, ince detay ister. DEM ~30m native.
+# Zoom'a göre otomatik: küçük viewport → ~30m (ince sınır), geniş viewport →
+# GEE 250k-piksel bütçesine göre kabalaşır (zaten o zoom'da detay görünmez).
+_MASK_GEE_MAX_PIXELS = 250_000
+_MASK_MIN_RES_M = 30
 
 # Ülkeden bağımsız global hard LC + evrensel yapılaşmış (kullanıcı kararı).
 _GLOBAL_HARD_LC = {70, 80, 90, 95}
@@ -75,6 +82,23 @@ def _snap_bbox(minlon: float, minlat: float,
     )
 
 
+def _mask_resolution(minlon: float, minlat: float,
+                     maxlon: float, maxlat: float) -> int:
+    """GEE örnekleme çözünürlüğü (m). Taban 30m (DEM native); viewport
+    GEE 250k-piksel bütçesini aşarsa otomatik kabalaşır. heatmap'in 250m
+    tabanlı _auto_resolution'ından bağımsız (maske ince detay ister)."""
+    lat_c = (minlat + maxlat) / 2
+    rows = (maxlat - minlat) * 111_000 / _MASK_MIN_RES_M
+    cols = ((maxlon - minlon) * 111_000
+            * math.cos(math.radians(lat_c)) / _MASK_MIN_RES_M)
+    res = float(_MASK_MIN_RES_M)
+    pixels = rows * cols
+    if pixels > _MASK_GEE_MAX_PIXELS:
+        res = _MASK_MIN_RES_M * math.sqrt(pixels / _MASK_GEE_MAX_PIXELS)
+        res = math.ceil(res / 10) * 10          # 10 m katına yuvarla
+    return max(int(res), _MASK_MIN_RES_M)
+
+
 def _safe_name(val) -> str | None:
     if val is None or (isinstance(val, float) and math.isnan(val)):
         return None
@@ -101,7 +125,7 @@ def _mask_to_feature(mask: np.ndarray, transform, kind: str,
 
     px = abs(transform.a)
     py = abs(transform.e)
-    min_area = px * py * 2.0          # 1–2 piksel gürültüsünü at
+    min_area = px * py * 1.0          # yalnız tek-piksel gürültüsünü at
     polys: list = []
     for geom_dict, val in _rasterio_shapes(mask.astype(np.uint8),
                                            transform=transform):
@@ -118,7 +142,7 @@ def _mask_to_feature(mask: np.ndarray, transform, kind: str,
         return None
 
     merged = unary_union(polys)
-    merged = merged.simplify(max(px, py) * 0.5, preserve_topology=True)
+    merged = merged.simplify(max(px, py) * 0.25, preserve_topology=True)
     if merged.is_empty:
         return None
 
@@ -139,7 +163,7 @@ def _terrain_forbidden(minlon: float, minlat: float,
     `heatmap._terrain_raster` + `_auto_resolution` aynen kullanılır — GEE
     çağrı mantığı tek yerde, drift olmaz. GEE yoksa çağıran try/except yakalar.
     """
-    res = _auto_resolution(minlon, minlat, maxlon, maxlat, 250)
+    res = _mask_resolution(minlon, minlat, maxlon, maxlat)
     slope_deg, _aspect, lc = _terrain_raster(minlon, minlat, maxlon, maxlat, res)
     rows, cols = slope_deg.shape
     slope_pct = np.tan(np.radians(slope_deg)) * 100.0
@@ -220,7 +244,7 @@ def _osm_forbidden(minlon: float, minlat: float,
         g = geom if geom.is_valid else geom.buffer(0)
         if g.is_empty:
             continue
-        g = g.simplify(0.0008, preserve_topology=True)   # ~90 m
+        g = g.simplify(0.0003, preserve_topology=True)   # ~30 m
         if g.is_empty:
             continue
 
