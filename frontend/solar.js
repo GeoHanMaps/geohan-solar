@@ -67,7 +67,9 @@ function initMap() {
   map.on('dblclick', onMapDblClick);
   map.on('contextmenu', onMapDblClick);
   map.on('moveend', refreshGridSubs);
+  map.on('moveend', refreshConstraintMask);
   map.on('load', setupGridLayer);
+  map.on('load', setupConstraintMask);
 }
 
 function changeBasemap(name) {
@@ -94,11 +96,14 @@ function changeBasemap(name) {
   map.on('dblclick', onMapDblClick);
   map.on('contextmenu', onMapDblClick);
   map.on('moveend', refreshGridSubs);
+  map.on('moveend', refreshConstraintMask);
   map.on('load', () => {
     if (currentPolygon) drawPolygonOnMap(currentPolygon);
     if (hadHeatmap) loadHeatmap(currentMapId);
     _gridLastKey = '';
     setupGridLayer();
+    _cmaskLastKey = '';
+    setupConstraintMask();
   });
 }
 
@@ -128,6 +133,8 @@ function onMapClick(e) {
   if (!drawMode) return;
   e.preventDefault();
   const { lng, lat } = e.lngLat;
+  const why = _cmaskReasonAt(lng, lat);
+  if (why) { _cmaskToast('🚫 Bu nokta yasak bölgede: ' + why); return; }
   vertices.push([lng, lat]);
   const el = document.createElement('div');
   el.className = 'vertex-marker';
@@ -156,8 +163,12 @@ function finishPolygon() {
   map.doubleClickZoom.enable();
   drawPreview(true);
   document.getElementById('clear-btn').style.display = 'block';
-  document.getElementById('analyse-btn').disabled = false;
   showPolygonArea(polygonAreaHa(currentPolygon) / 100);
+
+  const why = _cmaskPolygonHit(currentPolygon);
+  if (why) { _markPolygonBlocked(why); return; }   // analiz kilitli kalır
+
+  document.getElementById('analyse-btn').disabled = false;
   setLayoutBtn('locked');
   updateGridCable();   // seçilen alan → en yakın trafoya ⚡ kablo önizleme
 }
@@ -208,6 +219,8 @@ function clearPolygon() {
   document.getElementById('legend').style.display = 'none';
   setLayoutBtn('hidden');
   resetRightPanel();
+  const _ct = document.getElementById('cmask-toast');
+  if (_ct) _ct.style.display = 'none';
   setStatus('');
 }
 
@@ -255,6 +268,13 @@ function selectBoundary(b) {
   document.getElementById('boundary-list').innerHTML = '';
   showPolygonArea(b.area_km2);
   setLayoutBtn('locked');
+  // Sınır arama: yeni görünüm + maske yüklenince ertelenmiş doğrulama
+  // (fitBounds sırasında anlık queryRenderedFeatures güvenilmez).
+  // Backend legal.py (skor 0) yine kesin guard.
+  setTimeout(() => {
+    const why = _cmaskPolygonHit(currentPolygon);
+    if (why) _markPolygonBlocked(why);
+  }, 1400);
 }
 
 // ── Analysis ───────────────────────────────────────────────────────
@@ -1079,6 +1099,170 @@ function toggleGridLayer(on) {
   const lg = document.getElementById('grid-legend');
   if (lg) lg.style.display = on ? 'block' : 'none';
   refreshGridSubs();
+}
+
+// ── Yasak-bölge maske katmanı + çizim kilidi (Sprint 14, kredisiz) ──
+// Kırmızı taralı maske = ESA hard-LC + eğim>limit + WDPA hard + askeri.
+// Trafo & premium ısı haritası katmanlarından TAMAMEN bağımsız.
+let _cmaskOn = true;
+let _cmaskLastKey = '';
+
+function _cmaskHatchImage() {
+  const s = 16, c = document.createElement('canvas');
+  c.width = s; c.height = s;
+  const x = c.getContext('2d');
+  x.clearRect(0, 0, s, s);
+  x.strokeStyle = 'rgba(229,57,53,0.9)';
+  x.lineWidth = 3;
+  for (let i = -s; i < s * 2; i += 7) {
+    x.beginPath(); x.moveTo(i, 0); x.lineTo(i + s, s); x.stroke();
+  }
+  return x.getImageData(0, 0, s, s);
+}
+
+function setupConstraintMask() {
+  if (!map) return;
+  if (!map.hasImage('cmask-hatch'))
+    map.addImage('cmask-hatch', _cmaskHatchImage(), { pixelRatio: 2 });
+  if (!map.getSource('cmask-src')) {
+    map.addSource('cmask-src', {
+      type: 'geojson', data: { type: 'FeatureCollection', features: [] },
+    });
+    // Hafif kızıl zemin → düşük zoom'da bile okunur
+    map.addLayer({
+      id: 'cmask-haze', type: 'fill', source: 'cmask-src',
+      paint: { 'fill-color': '#e53935', 'fill-opacity': 0.18 },
+    });
+    map.addLayer({
+      id: 'cmask-fill', type: 'fill', source: 'cmask-src',
+      paint: { 'fill-pattern': 'cmask-hatch', 'fill-opacity': 0.55 },
+    });
+    map.addLayer({
+      id: 'cmask-line', type: 'line', source: 'cmask-src',
+      paint: { 'line-color': '#e53935', 'line-width': 1.4, 'line-opacity': 0.85 },
+    });
+    map.on('click', 'cmask-fill', (e) => {
+      const p = e.features[0].properties || {};
+      new maplibregl.Popup({ maxWidth: '300px' })
+        .setLngLat(e.lngLat)
+        .setHTML(`<div style="font-family:system-ui;font-size:13px;line-height:1.6">
+          <b style="color:#e53935;display:block;margin-bottom:3px">🚫 SEÇİLEMEZ ALAN</b>
+          ${p.reason || 'Kesin yasak bölge'}</div>`)
+        .addTo(map);
+    });
+    map.on('mouseenter', 'cmask-fill', () => { map.getCanvas().style.cursor = 'not-allowed'; });
+    map.on('mouseleave', 'cmask-fill', () => { map.getCanvas().style.cursor = ''; });
+  }
+  const lg = document.getElementById('cmask-legend');
+  if (lg) lg.style.display = _cmaskOn ? 'block' : 'none';
+  refreshConstraintMask();
+}
+
+function _cmaskCountry() {
+  const el = document.getElementById('country-code');
+  return ((el && el.value) || 'DEFAULT').toUpperCase() || 'DEFAULT';
+}
+
+async function refreshConstraintMask() {
+  const src = map && map.getSource('cmask-src');
+  if (!src) return;
+  const hint = document.getElementById('cmask-hint');
+  const empty = { type: 'FeatureCollection', features: [] };
+
+  if (!_cmaskOn || !isAuthed()) {
+    src.setData(empty);
+    if (hint) hint.style.display = 'none';
+    return;
+  }
+  if (map.getZoom() < 8) {
+    src.setData(empty);
+    _cmaskLastKey = '';
+    if (hint) { hint.textContent = '🚫 Yasak bölgeleri görmek için yakınlaşın'; hint.style.display = 'block'; }
+    return;
+  }
+
+  const b = map.getBounds();
+  const bnd = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  const bbox = bnd.map(v => v.toFixed(4)).join(',');
+  const key = bnd.map(v => v.toFixed(2)).join(',') + ':' + _cmaskCountry();
+  if (key === _cmaskLastKey) return;
+  _cmaskLastKey = key;
+
+  try {
+    const r = await apiFetch(`/api/v1/constraints/mask?bbox=${bbox}&country=${_cmaskCountry()}`);
+    if (!r.ok) { _cmaskLastKey = ''; return; }
+    const fc = await r.json();
+    if (fc.capped) {
+      src.setData(empty);
+      _cmaskLastKey = '';
+      if (hint) { hint.textContent = '🚫 Yasak bölgeleri görmek için yakınlaşın'; hint.style.display = 'block'; }
+      return;
+    }
+    src.setData({ type: 'FeatureCollection', features: fc.features || [] });
+    if (hint) {
+      let msg = fc.count ? `🚫 ${fc.count} yasak bölge` : '✓ Bu görünümde yasak alan yok';
+      if (fc.partial) msg += ' ⚠ kısmi (eğim/arazi katmanı şu an yok)';
+      hint.textContent = msg;
+      hint.style.display = 'block';
+    }
+  } catch {
+    _cmaskLastKey = '';   // ağ hatası — bir sonraki harekette tekrar dene
+  }
+}
+
+function toggleConstraintMask(on) {
+  _cmaskOn = on;
+  _cmaskLastKey = '';
+  const lg = document.getElementById('cmask-legend');
+  if (lg) lg.style.display = on ? 'block' : 'none';
+  refreshConstraintMask();
+}
+
+// Bir ekran noktası (lngLat) yasak maske içinde mi? → sebep | null.
+// queryRenderedFeatures yalnız görünür+yüklü 'cmask-fill'i sorgular;
+// backend legal.py (skor 0) son guard olarak yine devrede.
+function _cmaskReasonAt(lng, lat) {
+  if (!map || !map.getLayer('cmask-fill')) return null;
+  const pt = map.project([lng, lat]);
+  const hits = map.queryRenderedFeatures(pt, { layers: ['cmask-fill'] });
+  return hits.length ? (hits[0].properties.reason || 'Kesin yasak bölge') : null;
+}
+
+let _cmaskToastT = null;
+function _cmaskToast(msg) {
+  const el = document.getElementById('cmask-toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = 'block';
+  if (_cmaskToastT) clearTimeout(_cmaskToastT);
+  _cmaskToastT = setTimeout(() => { el.style.display = 'none'; }, 3500);
+}
+
+// Bir poligonun köşeleri + merkezi yasak maskeye değiyor mu? → sebep | null
+function _cmaskPolygonHit(geom) {
+  if (!geom || !geom.coordinates) return null;
+  let ring = geom.coordinates[0];
+  while (Array.isArray(ring[0]) && Array.isArray(ring[0][0])) ring = ring[0];
+  const pts = ring.slice();
+  const c = _polyCentroid(geom);
+  if (c) pts.push(c);
+  for (const p of pts) {
+    const why = _cmaskReasonAt(p[0], p[1]);
+    if (why) return why;
+  }
+  return null;
+}
+
+// Poligonu "yasak" görünümüne çevirir + analizi kilitli tutar.
+function _markPolygonBlocked(reason) {
+  if (map.getLayer('polygon-fill'))
+    map.setPaintProperty('polygon-fill', 'fill-color', '#e53935');
+  if (map.getLayer('polygon-outline'))
+    map.setPaintProperty('polygon-outline', 'line-color', '#e53935');
+  document.getElementById('analyse-btn').disabled = true;
+  setLayoutBtn('hidden');
+  setStatus('failed', '🚫 Seçilen alan yasak bölgede: ' + reason);
+  _cmaskToast('🚫 ' + reason);
 }
 
 // ── Init ───────────────────────────────────────────────────────────

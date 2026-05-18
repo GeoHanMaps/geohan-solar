@@ -109,6 +109,11 @@
         <span>🔌 Trafoları haritada göster</span>
       </label>
 
+      <label style="display:flex;align-items:center;gap:8px;margin-top:10px;cursor:pointer;font-size:13px">
+        <input type="checkbox" id="cmask-toggle" checked onchange="toggleConstraintMask(this.checked)">
+        <span>🚫 Yasak bölgeleri göster</span>
+      </label>
+
       <button id="layout-btn" class="btn-secondary" onclick="toggleLayout()"
               style="margin-top:12px;width:100%;display:none">
         ⚡ Santral Simülasyonu
@@ -123,6 +128,16 @@
     <div id="vertex-count" class="vertex-count"></div>
 
     <div id="grid-hint" style="display:none;position:absolute;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(15,30,40,.85);color:#fff;padding:6px 12px;border-radius:14px;font-size:12px;z-index:5;pointer-events:none"></div>
+
+    <div id="cmask-hint" style="display:none;position:absolute;bottom:16px;left:16px;background:rgba(40,15,15,.85);color:#ffd5d3;padding:6px 12px;border-radius:14px;font-size:12px;z-index:5;pointer-events:none"></div>
+
+    <div id="cmask-toast" style="display:none;position:absolute;top:54px;left:50%;transform:translateX(-50%);background:#e53935;color:#fff;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:600;z-index:7;box-shadow:0 4px 14px rgba(0,0,0,.4);pointer-events:none;max-width:80%;text-align:center"></div>
+
+    <div id="cmask-legend" style="position:absolute;top:16px;left:16px;background:rgba(40,15,15,.85);color:#ffd5d3;padding:7px 10px;border-radius:8px;font-size:11px;z-index:5;line-height:1.6">
+      <div style="font-weight:600;margin-bottom:3px">🚫 SEÇİLEMEZ ALANLAR</div>
+      <div><span style="display:inline-block;width:14px;height:10px;background:repeating-linear-gradient(45deg,#e53935 0 3px,transparent 3px 6px);border:1px solid #e53935;vertical-align:middle"></span> arazi/eğim/koruma/askeri yasağı</div>
+      <div style="opacity:.7;margin-top:2px">Bu alanlarda poligon çizilemez</div>
+    </div>
 
     <div id="grid-legend" style="display:none;position:absolute;bottom:16px;right:16px;background:rgba(15,30,40,.85);color:#fff;padding:8px 10px;border-radius:8px;font-size:11px;z-index:5;line-height:1.7">
       <div style="font-weight:600;margin-bottom:4px;opacity:.8">TRAFO VOLTAJI</div>

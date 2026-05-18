@@ -32,9 +32,10 @@ from app.services.credits import require_credit
 # polygon km²) is planned once area extraction is on a hot path.
 HEATMAP_COST = 5
 
-router_maps       = APIRouter(prefix="/api/v1/maps",       tags=["maps"])
-router_boundaries = APIRouter(prefix="/api/v1/boundaries", tags=["boundaries"])
-router_grid       = APIRouter(prefix="/api/v1/grid",       tags=["grid"])
+router_maps        = APIRouter(prefix="/api/v1/maps",        tags=["maps"])
+router_boundaries  = APIRouter(prefix="/api/v1/boundaries",  tags=["boundaries"])
+router_grid        = APIRouter(prefix="/api/v1/grid",        tags=["grid"])
+router_constraints = APIRouter(prefix="/api/v1/constraints", tags=["constraints"])
 
 _oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/token")
 
@@ -234,6 +235,43 @@ def grid_substations(
     return {
         "type": "FeatureCollection",
         "capped": res["capped"],
+        "count": res["count"],
+        "features": res["features"],
+    }
+
+
+# ─── Yasak-bölge maske endpointi (kredisiz) ───────────────────────────────────
+
+@router_constraints.get("/mask", summary="Viewport yasak-bölge maskesi (kredisiz)")
+@limiter.limit(settings.rate_limit_default)
+def constraints_mask(
+    request: Request,
+    bbox: str = Query(..., description="minlon,minlat,maxlon,maxlat"),
+    country: str = Query("DEFAULT", max_length=8, description="Ülke kodu"),
+    _: str = Depends(get_current_user),
+):
+    """Harita görünümündeki 'kesin yasak / seçilemez' alanları GeoJSON
+    poligon olarak döner (ESA hard-LC + eğim>limit + WDPA hard + askeri).
+    Premium ısı haritasından bağımsız; kredi düşülmez. Çok geniş bbox →
+    capped. GEE/ağ yoksa partial=True ile kısmi maske döner."""
+    try:
+        parts = [float(x) for x in bbox.split(",")]
+        if len(parts) != 4:
+            raise ValueError
+        minlon, minlat, maxlon, maxlat = parts
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail="bbox formatı: minlon,minlat,maxlon,maxlat"
+        )
+
+    from app.services import constraints
+    res = constraints.forbidden_mask_in_bbox(
+        minlon, minlat, maxlon, maxlat, country)
+    return {
+        "type": "FeatureCollection",
+        "capped": res["capped"],
+        "partial": res["partial"],
+        "sources": res["sources"],
         "count": res["count"],
         "features": res["features"],
     }
