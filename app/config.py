@@ -118,3 +118,17 @@ if settings.api_password.lower() in _WEAK_ADMIN_PASSWORDS:
         "echo \"API_PASSWORD=$(openssl rand -hex 32)\" >> .env",
         stacklevel=1,
     )
+
+# ─── osmnx global ayarı ───────────────────────────────────────────────────────
+# osmnx 2.x Overpass yanıtını cache/ klasörüne yazar; prod container'da bu
+# dizin yazılamaz (uid 999) → her features_from_bbox PermissionError ile
+# patlıyordu (trafo + WDPA/askeri katmanı sessizce ölü). HTTP cache'i kapat —
+# tekrar-bbox performansı zaten servis seviyesi cache.py ile sağlanır. Her
+# osm servisi (grid/access/legal/constraints) bu modülü import eder, dolayısıyla
+# API ve worker'da ilk osmnx çağrısından önce uygulanır.
+try:
+    import osmnx as _ox
+
+    _ox.settings.use_cache = False
+except Exception:                     # osmnx yoksa/değiştiyse koddan düşme
+    pass

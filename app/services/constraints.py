@@ -36,6 +36,12 @@ from shapely.ops import unary_union
 
 import osmnx as ox
 
+try:                                   # osmnx 2.x: eşleşme yoksa bunu fırlatır
+    from osmnx._errors import InsufficientResponseError
+except Exception:                      # sürüm değişirse koddan düşme
+    class InsufficientResponseError(Exception):
+        pass
+
 from app.config import settings
 from app.services import cache
 from app.services.heatmap import _terrain_raster
@@ -209,10 +215,15 @@ def _osm_forbidden(minlon: float, minlat: float,
     Yalnız Polygon/MultiPolygon geometriler maskeye girer (nokta/çizgi atılır).
     """
     # osmnx 2.x bbox sırası: (left, bottom, right, top) — grid.py ile aynı.
-    gdf = ox.features_from_bbox(
-        (minlon, minlat, maxlon, maxlat),
-        tags={"boundary": ["protected_area"], "military": True},
-    )
+    try:
+        gdf = ox.features_from_bbox(
+            (minlon, minlat, maxlon, maxlat),
+            tags={"boundary": ["protected_area"], "military": True},
+        )
+    except InsufficientResponseError:
+        # bbox'ta WDPA/askeri YOK — geçerli boş sonuç, kaynak hatası DEĞİL.
+        # (Aksi halde forbidden_mask except'i partial=True yapar = yanlış.)
+        return []
 
     feats: list[dict] = []
     for _, row in gdf.iterrows():

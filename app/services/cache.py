@@ -1,10 +1,28 @@
 import hashlib
 import json
+import tempfile
 import time
 from pathlib import Path
 
-_CACHE_DIR = Path(__file__).parent.parent.parent / "cache"
-_CACHE_DIR.mkdir(exist_ok=True)
+
+def _pick_cache_dir() -> Path:
+    """İlk YAZILABİLİR dizini seç. Prod container'da repo `cache/` root-owned
+    (uid 999 yazamaz) → sessizce cache devre dışı kalıyordu (her pan GEE/OSM
+    yeniden). Yazılamazsa /tmp'ye düş (ephemeral ama perf cache için yeter)."""
+    for d in (Path(__file__).parent.parent.parent / "cache",
+              Path(tempfile.gettempdir()) / "geohan-cache"):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".wtest"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return d
+        except Exception:
+            continue
+    return Path(tempfile.gettempdir()) / "geohan-cache"
+
+
+_CACHE_DIR = _pick_cache_dir()
 
 _MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 

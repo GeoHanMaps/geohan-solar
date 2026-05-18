@@ -5,6 +5,12 @@ from pathlib import Path
 import osmnx as ox
 from pyproj import Transformer
 
+try:                                   # osmnx 2.x: eşleşme yoksa bunu fırlatır
+    from osmnx._errors import InsufficientResponseError
+except Exception:
+    class InsufficientResponseError(Exception):
+        pass
+
 from app.config import settings
 from app.services import cache, routing
 
@@ -106,6 +112,7 @@ def substations_in_bbox(
         return cached
 
     feats: list = []
+    fetched = False
     try:
         # osmnx 2.x bbox sırası: (left, bottom, right, top)
         gdf = ox.features_from_bbox(
@@ -128,14 +135,19 @@ def substations_in_bbox(
                 },
                 "properties": {"kv": kv, "name": name},
             })
+        fetched = True
+    except InsufficientResponseError:
+        fetched = True            # bbox'ta trafo yok — geçerli boş, cache'le
     except Exception:
-        pass
+        fetched = False           # geçici Overpass/IO hatası — cache'leme,
+                                  # sonraki pan'da tekrar dene (7 gün takılma)
 
     result = {"capped": False, "count": len(feats), "features": feats}
-    cache.set(
-        "subs_bbox", result,
-        ttl_days=settings.cache_ttl_osm_days, **ck,
-    )
+    if fetched:
+        cache.set(
+            "subs_bbox", result,
+            ttl_days=settings.cache_ttl_osm_days, **ck,
+        )
     return result
 
 
