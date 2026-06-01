@@ -106,6 +106,24 @@ class TestCalculate:
         assert far["total_investment_usd"] > near["total_investment_usd"]
         assert far["payback_years"] > near["payback_years"]
 
+    def test_tr_savings_drive_finite_payback(self):
+        """TR öz-tüketim tasarrufu pozitif cashflow → payback < 999, IRR anlamlı.
+
+        Eski hata: settlement net'i (negatif) gelir sanılıyor, payback hep 999'du.
+        """
+        r = financial.calculate(
+            total_mw=2.0, annual_gwh=4.0,
+            country_code="TR", lat=37.87, lon=32.49, area_ha=4.0,
+            annual_consumption_mwh=3000,
+        )
+        assert r["annual_revenue_usd"] > 0          # tasarruf = gelir, pozitif
+        assert r["net_annual_cashflow_usd"] > 0     # tasarruf - OPEX > 0
+        assert 0 < r["payback_years"] < 999.0
+        sd = r["settlement_detail"]
+        assert sd["annual_savings_tl"] > 0
+        assert sd["baseline_cost_tl"] >= sd["annual_savings_tl"]
+        assert sd["tariff_breakdown"]["kdv_tl"] > 0
+
     def test_diesel_price_defaults_for_unknown_country(self):
         """Bilinmeyen ülke → DEFAULT mazot 1.20 USD/L (global ortalama)."""
         r = financial.calculate(total_mw=20.0, annual_gwh=44.0,

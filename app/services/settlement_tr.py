@@ -17,7 +17,6 @@ Kullanım:
         consumption_profile="industrial",
     )
 """
-import math
 from typing import TypedDict, Optional
 
 from app.services.hourly_solar import get_hourly_profile, estimate_hourly_generation
@@ -38,8 +37,21 @@ _TYPICAL_PTF_TL_PER_MWH: list[float] = [
 # Şebeke satış fiyatı (fazla enerji için) — saatlik mahsuplaşmada bu 0!
 _GRID_SELL_PRICE_TL_PER_MWH = 0.0
 
-# Şebeke alış fiyatı (açık enerji için) — PTF × dağıtım+ vergi katsayısı
-_GRID_BUY_MULTIPLIER = 1.25  # PTF + dağıtım + KDV + TRT payı vs
+# ─── Perakende Tarife Bileşenleri ──────────────────────────────────────────────
+# Öz-tüketici şebekeden almadığı (ve açık varsa aldığı) her kWh için TOPTAN
+# enerji bedelinin (PTF) üzerine eklenen kalemler. Hem açık enerjinin maliyetini
+# hem de öz-tüketim tasarrufunu (kaçınılan fatura) bu perakende fiyatla hesaplarız.
+#
+# Bileşenler PTF'nin oranı olarak modellenir (dağıtım fiilen sabit kr/kWh'tir;
+# saatlik PTF'ye orantılamak tarama-seviyesi bir yaklaşımdır):
+#   1) Enerji bedeli      = PTF × 1.00  (toptan)
+#   2) Dağıtım + perakende satış + fonlar (TRT payı, Enerji Fonu, BTV) = PTF × _GRID_FEES_RATE
+#   3) KDV                = (1+2) × _KDV_RATE   (ara toplam üzerine)
+_GRID_FEES_RATE = 0.20   # dağıtım + perakende hizmet + TRT/Enerji Fonu/BTV (PTF oranı)
+_KDV_RATE = 0.20         # KDV %20 (ara toplam üzerine)
+
+# Toplam perakende çarpanı: (1 + dağıtım/fon) × (1 + KDV)
+_GRID_BUY_MULTIPLIER = (1.0 + _GRID_FEES_RATE) * (1.0 + _KDV_RATE)  # ≈ 1.44
 
 
 class HourlySettlement(TypedDict):
@@ -47,8 +59,10 @@ class HourlySettlement(TypedDict):
     generation_mwh: float
     consumption_mwh: float
     net_mwh: float                 # pozitif = fazla, negatif = açık
+    self_consumed_mwh: float       # min(üretim, tüketim) — anlık öz-tüketim
     ptf_tl_per_mwh: float
     grid_cost_tl: float            # açık varsa ödenecek
+    savings_tl: float              # öz-tüketimle kaçınılan perakende fatura
     revenue_tl: float              # fazla varsa gelir (saatlik mahsuplaşmada 0)
     net_cost_tl: float             # o saatin net maliyeti (negatif = gider)
 
@@ -58,14 +72,19 @@ class SettlementResult(TypedDict):
     hourly: list[HourlySettlement]
     total_generation_mwh: float
     total_consumption_mwh: float
+    self_consumed_mwh: float       # toplam anlık öz-tüketim
     annual_ghi_kwh_m2: float
     annual_revenue_tl: float
-    annual_grid_cost_tl: float     # şebekeden alınan enerji ücreti
+    annual_savings_tl: float       # öz-tüketim tasarrufu = kaçınılan perakende fatura
+    annual_savings_usd: float      # USD karşılığı (projenin gerçek geliri)
+    annual_grid_cost_tl: float     # şebekeden alınan enerji ücreti (kalan fatura)
+    baseline_cost_tl: float        # solarsız tam fatura (= tasarruf + kalan fatura)
     annual_net_tl: float           # revenue - grid_cost
     annual_net_usd: float          # USD karşılığı
     excess_energy_mwh: float       # mahsuplaşamayan fazla (bedelsiz)
     deficit_energy_mwh: float      # şebekeden alınan
     self_consumption_pct: float    # kendi üretimini ne kadar tüketti
+    tariff_breakdown: dict         # tasarrufun fatura kalemlerine ayrımı (enerji/dağıtım/KDV)
     capacity_limit_check: dict     # 2x tavan kontrolü
     ptf_source: str                # "typical_profile" | "epias_api"
     note: str                      # düzenleme notu
@@ -127,8 +146,12 @@ def calculate_settlement(
     total_con = 0.0
     total_excess = 0.0
     total_deficit = 0.0
+    total_self_consumed = 0.0
     total_revenue_tl = 0.0
     total_grid_cost_tl = 0.0
+    total_savings_tl = 0.0
+    # Öz-tüketim tasarrufunun PTF (toptan) tabanı — fatura kalemi ayrımı için.
+    savings_ptf_base_tl = 0.0
 
     for h_idx in range(8760):
         gen_mwh = generation[h_idx]
@@ -136,6 +159,11 @@ def calculate_settlement(
         net_mwh = gen_mwh - con_mwh  # pozitif = fazla, negatif = açık
 
         ptf_price = ptf[h_idx % 24]
+
+        # Anlık öz-tüketim: o saatte şebekeden almak yerine kendi ürettiğin enerji.
+        # Bu enerji için perakende elektrik faturasından KURTULURSUN → tasarruf.
+        self_consumed = min(gen_mwh, con_mwh)
+        savings_tl = self_consumed * ptf_price * _GRID_BUY_MULTIPLIER
 
         # SAATLİK MAHSUPLAŞMA KURALLARI:
         # Her saat için ayrı ayrı hesaplama
@@ -148,7 +176,7 @@ def calculate_settlement(
             net_cost_tl = 0.0
             total_excess += net_mwh
         else:
-            # Açık var — şebekeden PTF ile al
+            # Açık var — şebekeden perakende fiyatla al
             deficit = abs(net_mwh)
             cost = deficit * ptf_price * _GRID_BUY_MULTIPLIER
             revenue_tl = 0.0
@@ -158,26 +186,55 @@ def calculate_settlement(
 
         total_gen += gen_mwh
         total_con += con_mwh
+        total_self_consumed += self_consumed
         total_revenue_tl += revenue_tl
         total_grid_cost_tl += grid_cost_tl
+        total_savings_tl += savings_tl
+        savings_ptf_base_tl += self_consumed * ptf_price
 
         hourly_result.append(HourlySettlement(
             hour=h_idx,
             generation_mwh=round(gen_mwh, 4),
             consumption_mwh=round(con_mwh, 4),
             net_mwh=round(net_mwh, 4),
+            self_consumed_mwh=round(self_consumed, 4),
             ptf_tl_per_mwh=ptf_price,
             grid_cost_tl=round(grid_cost_tl, 2),
+            savings_tl=round(savings_tl, 2),
             revenue_tl=round(revenue_tl, 2),
             net_cost_tl=round(net_cost_tl, 2),
         ))
 
     # 6. Özet
     annual_net_tl = total_revenue_tl - total_grid_cost_tl
+    # Solarsız tam fatura = tüm tüketim perakende fiyatla. Eşitlik:
+    #   baseline = öz-tüketim tasarrufu + kalan şebeke faturası
+    baseline_cost_tl = total_savings_tl + total_grid_cost_tl
     self_consumption = (
         (total_gen - total_excess) / max(total_gen, 0.01) * 100
         if total_gen > 0 else 0
     )
+
+    # Tasarrufun fatura kalemlerine ayrımı (şeffaflık — KDV ayrıca gösterilir).
+    #   enerji   = taban × 1.00
+    #   dağıtım+ = taban × _GRID_FEES_RATE
+    #   KDV      = taban × (1 + _GRID_FEES_RATE) × _KDV_RATE
+    energy_tl = savings_ptf_base_tl
+    grid_fees_tl = savings_ptf_base_tl * _GRID_FEES_RATE
+    kdv_tl = savings_ptf_base_tl * (1.0 + _GRID_FEES_RATE) * _KDV_RATE
+    tariff_breakdown = {
+        "multiplier":            round(_GRID_BUY_MULTIPLIER, 3),
+        "grid_fees_rate":        _GRID_FEES_RATE,
+        "kdv_rate":              _KDV_RATE,
+        "enerji_bedeli_tl":      round(energy_tl),
+        "dagitim_ve_fonlar_tl":  round(grid_fees_tl),
+        "kdv_tl":                round(kdv_tl),
+        "toplam_tasarruf_tl":    round(total_savings_tl),
+        "note": (
+            "Öz-tüketim tasarrufu = kaçınılan perakende elektrik faturası. "
+            "Enerji (PTF toptan) + dağıtım/perakende/fonlar + %20 KDV."
+        ),
+    }
 
     # 7. 2x tavan kontrolü
     capacity_check = check_capacity_limit(total_gen, annual_consumption_mwh)
@@ -187,19 +244,25 @@ def calculate_settlement(
         hourly=hourly_result,
         total_generation_mwh=round(total_gen, 1),
         total_consumption_mwh=round(total_con, 1),
+        self_consumed_mwh=round(total_self_consumed, 1),
         annual_ghi_kwh_m2=profile["annual_ghi_kwh_m2"],
         annual_revenue_tl=round(total_revenue_tl),
+        annual_savings_tl=round(total_savings_tl),
+        annual_savings_usd=round(total_savings_tl / max(usd_tl, 0.01)),
         annual_grid_cost_tl=round(total_grid_cost_tl),
+        baseline_cost_tl=round(baseline_cost_tl),
         annual_net_tl=round(annual_net_tl),
         annual_net_usd=round(annual_net_tl / max(usd_tl, 0.01)),
         excess_energy_mwh=round(total_excess, 1),
         deficit_energy_mwh=round(total_deficit, 1),
         self_consumption_pct=round(self_consumption, 1),
+        tariff_breakdown=tariff_breakdown,
         capacity_limit_check=capacity_check,
         ptf_source="typical_profile",
         note=(
             "Saatlik mahsuplaşma (EPDK 02.04.2026 / 33212 sayılı RG). "
-            "Fazla enerji YEKDEM'e bedelsiz. "
+            "Fazla enerji YEKDEM'e bedelsiz; santralin değeri = öz-tüketimle "
+            "kaçınılan perakende elektrik faturası (tasarruf). "
             "EPİAş canlı PTF entegrasyonu için .env'ye EPTR_USERNAME + EPTR_PASSWORD ekleyin.",
         ),
     )

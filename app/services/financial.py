@@ -183,16 +183,17 @@ def _calculate_tr(
         usd_tl=usd_tl,
     )
 
-    # Saatlik mahsuplaşma net geliri (negatif = maliyet)
-    annual_net_usd = settlement["annual_net_usd"]
-    annual_net_tl = settlement["annual_net_tl"]
+    # Santralin gerçek geliri = öz-tüketimle kaçınılan perakende elektrik faturası.
+    # (Açık enerjinin şebeke maliyeti solar olsa da olmasa da ödenir → cashflow'a girmez.)
+    annual_savings_usd = settlement["annual_savings_usd"]
+    annual_savings_tl = settlement["annual_savings_tl"]
 
     # O&M maliyeti
     opex_usd_per_mw_yr = cfg.get("opex_usd_per_mw_year", 7_000)
     annual_opex_usd = total_mw * opex_usd_per_mw_yr
 
-    # Net cashflow (gelir - OPEX) — settlement zaten şebeke alış maliyetini içeriyor
-    net_annual_usd = annual_net_usd - annual_opex_usd
+    # Net cashflow = öz-tüketim tasarrufu - OPEX
+    net_annual_usd = annual_savings_usd - annual_opex_usd
     financing_rate = cfg.get("financing_rate", 0.12)
 
     payback = total_investment_usd / max(net_annual_usd, 0.001) if net_annual_usd > 0 else 999.0
@@ -210,8 +211,8 @@ def _calculate_tr(
         "total_investment_usd":      round(total_investment_usd, 0),
         "total_investment_tl":       round(total_investment_tl, 0),
         "ppa_usd_per_kwh":           cfg.get("ppa_usd_per_kwh", 0.068),
-        "annual_revenue_usd":        round(annual_net_usd, 0),
-        "annual_revenue_tl":         round(annual_net_tl, 0),
+        "annual_revenue_usd":        round(annual_savings_usd, 0),
+        "annual_revenue_tl":         round(annual_savings_tl, 0),
         "opex_usd_per_mw_year":      opex_usd_per_mw_yr,
         "annual_opex_usd":           round(annual_opex_usd, 0),
         "net_annual_cashflow_usd":   round(net_annual_usd, 0),
@@ -224,10 +225,14 @@ def _calculate_tr(
             "assumed_consumption_mwh": round(annual_consumption_mwh, 1) if screen_mode else None,
             "total_generation_mwh":  settlement["total_generation_mwh"],
             "total_consumption_mwh": settlement["total_consumption_mwh"],
+            "self_consumed_mwh":     settlement["self_consumed_mwh"],
             "excess_energy_mwh":     settlement["excess_energy_mwh"],
             "deficit_energy_mwh":    settlement["deficit_energy_mwh"],
             "self_consumption_pct":  settlement["self_consumption_pct"],
+            "annual_savings_tl":     settlement["annual_savings_tl"],
             "annual_grid_cost_tl":   settlement["annual_grid_cost_tl"],
+            "baseline_cost_tl":      settlement["baseline_cost_tl"],
+            "tariff_breakdown":      settlement["tariff_breakdown"],
             "annual_ghi_kwh_m2":     settlement["annual_ghi_kwh_m2"],
             "capacity_limit":        settlement["capacity_limit_check"],
             "ptf_source":            settlement["ptf_source"],

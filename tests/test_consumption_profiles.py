@@ -1,7 +1,6 @@
 """
 Tüketim profilleri testleri.
 """
-import pytest
 from app.services.consumption_profiles import (
     validate_profile,
     list_profiles,

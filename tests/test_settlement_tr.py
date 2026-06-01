@@ -58,6 +58,48 @@ class TestSettlementTR:
         assert result["total_consumption_mwh"] > 0
         assert "capacity_limit_check" in result
 
+    def test_self_consumption_savings_positive(self):
+        """Öz-tüketim tasarrufu pozitif ve doğru kalemlere ayrılmalı."""
+        result = calculate_settlement(
+            lat=37.87, lon=32.49,
+            installed_mw=2.0,
+            area_ha=4.0,
+            annual_consumption_mwh=3000,
+            consumption_profile="industrial",
+        )
+        # Santralin gerçek değeri = kaçınılan fatura → pozitif olmalı
+        assert result["annual_savings_tl"] > 0
+        assert result["annual_savings_usd"] > 0
+        # Solarsız tam fatura = tasarruf + kalan şebeke faturası
+        assert result["baseline_cost_tl"] == pytest.approx(
+            result["annual_savings_tl"] + result["annual_grid_cost_tl"], rel=1e-3
+        )
+        # Saatlik tasarruf = min(üretim, tüketim) × PTF × perakende çarpan
+        from app.services.settlement_tr import _GRID_BUY_MULTIPLIER
+        expected = sum(
+            h["self_consumed_mwh"] * h["ptf_tl_per_mwh"] * _GRID_BUY_MULTIPLIER
+            for h in result["hourly"]
+        )
+        assert sum(h["savings_tl"] for h in result["hourly"]) == pytest.approx(
+            expected, rel=1e-3
+        )
+
+    def test_tariff_breakdown_sums_to_savings(self):
+        """Fatura kalemleri (enerji + dağıtım/fon + KDV) toplam tasarrufa eşit;
+        KDV ayrı görünür."""
+        result = calculate_settlement(
+            lat=37.87, lon=32.49,
+            installed_mw=2.0,
+            area_ha=4.0,
+            annual_consumption_mwh=3000,
+            consumption_profile="industrial",
+        )
+        b = result["tariff_breakdown"]
+        assert b["kdv_tl"] > 0  # KDV açıkça gösteriliyor
+        assert (
+            b["enerji_bedeli_tl"] + b["dagitim_ve_fonlar_tl"] + b["kdv_tl"]
+        ) == pytest.approx(result["annual_savings_tl"], rel=1e-2)
+
     def test_excess_energy_zero_revenue(self):
         """Fazla enerji geliri sıfır olmalı (YEKDEM'e bedelsiz)."""
         result = calculate_settlement(
