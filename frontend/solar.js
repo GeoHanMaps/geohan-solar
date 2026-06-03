@@ -631,6 +631,7 @@ const _LYT_SOURCES = ['lyt-src'];
 
 function _clearLayoutAnim() {
   if (_lytAnimId) { cancelAnimationFrame(_lytAnimId); _lytAnimId = null; }
+  if (typeof _simClearAll === 'function') _simClearAll();
   for (const m of _lytMarkers) m.remove();
   _lytMarkers = [];
 }
@@ -689,6 +690,7 @@ function _startFlowAnim(coords) {
 
 function removeLayoutLayers() {
   _clearLayoutAnim();
+  if (typeof _simClearAll === 'function') _simClearAll();
   for (const id of _LYT_LAYERS) if (map.getLayer(id)) map.removeLayer(id);
   for (const id of _LYT_SOURCES) if (map.getSource(id)) map.removeSource(id);
   layoutVisible = false;
@@ -820,9 +822,13 @@ function addLayoutLayers(geojson, summary, singleLineSvg) {
       `Trafo Merkezi${kv ? ' · ' + kv + ' kV' : ''}`);
   }
 
-  // Akan enerji noktaları + panel shimmer
+  // Akan enerji noktaları + panel shimmer (yeni simülasyon modülü)
   const ic = geojson.features.find(f => f.properties.layer === 'interconnect_route');
-  if (ic) _startFlowAnim(ic.geometry.coordinates);
+  if (ic && typeof simStartSimulation === 'function') {
+    simStartSimulation(geojson, summary);
+  } else if (ic) {
+    _startFlowAnim(ic.geometry.coordinates);  // fallback
+  }
 
   // Sağ panel güncelle
   if (summary) {
