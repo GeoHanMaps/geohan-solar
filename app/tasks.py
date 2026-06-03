@@ -68,7 +68,8 @@ def analyse_task(self, job_id: str, req_data: dict) -> None:
         fin  = financial.calculate(cap["total_mw"], cap["annual_gwh"],
                                    grid_km=gkm, road_km=rkm,
                                    country_code=req.country_code,
-                                   lat=req.lat, lon=req.lon, area_ha=req.area_ha)
+                                   lat=req.lat, lon=req.lon, area_ha=req.area_ha,
+                                   project_type=req.project_type)
         res  = mcda.score(t["slope_mean_pct"], ghi, t["aspect_score"],
                           t["shadow_score"], t["lc_code"], gkm, rkm,
                           yasal_score=leg["score"], hard_block=leg["hard_block"])
@@ -144,7 +145,8 @@ def _analyse_one(loc, req: BatchRequest) -> dict | None:
         fin = financial.calculate(cap["total_mw"], cap["annual_gwh"],
                                   grid_km=gkm, road_km=rkm,
                                   country_code=req.country_code,
-                                  lat=loc.lat, lon=loc.lon, area_ha=req.area_ha)
+                                  lat=loc.lat, lon=loc.lon, area_ha=req.area_ha,
+                                  project_type=req.project_type)
         res = mcda.score(t["slope_mean_pct"], ghi, t["aspect_score"],
                          t["shadow_score"], t["lc_code"], gkm, rkm,
                          yasal_score=leg["score"], hard_block=leg["hard_block"])
