@@ -135,13 +135,144 @@ def _irr_bisection(
     return (lo + hi) / 2
 
 
+def _calculate_tr(
+    total_mw: float,
+    annual_gwh: float,
+    lat: float,
+    lon: float,
+    grid_km: float = 0.0,
+    road_km: float = 0.0,
+    area_ha: float = 10.0,
+    annual_consumption_mwh: float | None = None,
+    consumption_profile: str = "industrial",
+) -> dict:
+    """
+    Türkiye için saatlik mahsuplaşma hesaplaması.
+    EPDK 02.04.2026 / 33212 sayılı RG — Saatlik mahsuplaşma.
+
+    annual_consumption_mwh=None → tarama modu: yıllık üretimin yarısı kadar
+    on-site sanayi tüketimi varsayılır (screen_mode=True işaretlenir).
+    """
+    from app.services.settlement_tr import calculate_settlement
+
+    screen_mode = annual_consumption_mwh is None
+    if screen_mode:
+        annual_consumption_mwh = max(annual_gwh * 1000 * 0.5, 100.0)
+
+    cfg = get_country_config("TR")
+    usd_tl = get_usd_tl()
+
+    epc_per_mw = cfg.get("epc_usd_per_mw", settings.investment_per_mw_usd)
+    base_investment_usd = total_mw * epc_per_mw
+
+    grid_cost = _grid_connection_cost_usd(grid_km, total_mw, cfg)
+    haul_km = grid_km + road_km
+    logistics = _logistics_cost_usd(haul_km, total_mw, cfg)
+
+    total_investment_usd = (
+        base_investment_usd + grid_cost["total_usd"] + logistics["total_usd"]
+    )
+    total_investment_tl = total_investment_usd * usd_tl
+
+    settlement = calculate_settlement(
+        lat=lat, lon=lon,
+        installed_mw=total_mw,
+        area_ha=area_ha,
+        annual_consumption_mwh=annual_consumption_mwh,
+        consumption_profile=consumption_profile,
+        usd_tl=usd_tl,
+    )
+
+    # Santralin gerçek geliri = öz-tüketimle kaçınılan perakende elektrik faturası.
+    # (Açık enerjinin şebeke maliyeti solar olsa da olmasa da ödenir → cashflow'a girmez.)
+    annual_savings_usd = settlement["annual_savings_usd"]
+    annual_savings_tl = settlement["annual_savings_tl"]
+
+    # O&M maliyeti
+    opex_usd_per_mw_yr = cfg.get("opex_usd_per_mw_year", 7_000)
+    annual_opex_usd = total_mw * opex_usd_per_mw_yr
+
+    # Net cashflow = öz-tüketim tasarrufu - OPEX
+    net_annual_usd = annual_savings_usd - annual_opex_usd
+    financing_rate = cfg.get("financing_rate", 0.12)
+
+    payback = total_investment_usd / max(net_annual_usd, 0.001) if net_annual_usd > 0 else 999.0
+    irr_raw = _irr_bisection(total_investment_usd, max(net_annual_usd, 0.001))
+    irr_pct = round(irr_raw * 100, 1)
+
+    return {
+        "country_code":              "TR",
+        "country_name":              "Türkiye (Saatlik Mahsuplaşma)",
+        "usd_tl":                    round(usd_tl, 2),
+        "epc_per_mw_usd":            epc_per_mw,
+        "base_investment_usd":       round(base_investment_usd, 0),
+        "grid_connection":           grid_cost,
+        "logistics":                 logistics,
+        "total_investment_usd":      round(total_investment_usd, 0),
+        "total_investment_tl":       round(total_investment_tl, 0),
+        "ppa_usd_per_kwh":           cfg.get("ppa_usd_per_kwh", 0.068),
+        "annual_revenue_usd":        round(annual_savings_usd, 0),
+        "annual_revenue_tl":         round(annual_savings_tl, 0),
+        "opex_usd_per_mw_year":      opex_usd_per_mw_yr,
+        "annual_opex_usd":           round(annual_opex_usd, 0),
+        "net_annual_cashflow_usd":   round(net_annual_usd, 0),
+        "financing_rate":            financing_rate,
+        "payback_years":             round(payback, 1),
+        "irr_estimate":              irr_pct,
+        "grid_reliability":          cfg.get("grid_reliability", 0.88),
+        "settlement_detail": {
+            "screen_mode":           screen_mode,
+            "assumed_consumption_mwh": round(annual_consumption_mwh, 1) if screen_mode else None,
+            "total_generation_mwh":  settlement["total_generation_mwh"],
+            "total_consumption_mwh": settlement["total_consumption_mwh"],
+            "self_consumed_mwh":     settlement["self_consumed_mwh"],
+            "excess_energy_mwh":     settlement["excess_energy_mwh"],
+            "deficit_energy_mwh":    settlement["deficit_energy_mwh"],
+            "self_consumption_pct":  settlement["self_consumption_pct"],
+            "annual_savings_tl":     settlement["annual_savings_tl"],
+            "annual_grid_cost_tl":   settlement["annual_grid_cost_tl"],
+            "baseline_cost_tl":      settlement["baseline_cost_tl"],
+            "tariff_breakdown":      settlement["tariff_breakdown"],
+            "annual_ghi_kwh_m2":     settlement["annual_ghi_kwh_m2"],
+            "capacity_limit":        settlement["capacity_limit_check"],
+            "ptf_source":            settlement["ptf_source"],
+            "note":                  settlement["note"],
+        },
+    }
+
+
 def calculate(
     total_mw: float,
     annual_gwh: float,
     grid_km: float = 0.0,
     road_km: float = 0.0,
     country_code: str = "DEFAULT",
+    # Türkiye saatlik mahsuplaşma parametreleri (opsiyonel; verilmezse tarama modu)
+    lat: float | None = None,
+    lon: float | None = None,
+    area_ha: float = 10.0,
+    annual_consumption_mwh: float | None = None,
+    consumption_profile: str = "industrial",
 ) -> dict:
+    # Türkiye için saatlik mahsuplaşma hesabı (EPDK 02.04.2026)
+    if country_code.upper() == "TR":
+        if lat is None or lon is None:
+            raise ValueError(
+                "Türkiye saatlik mahsuplaşma hesabı için lat/lon zorunludur. "
+                "Tarama modunda tüketim verilmesi opsiyoneldir."
+            )
+        return _calculate_tr(
+            total_mw=total_mw,
+            annual_gwh=annual_gwh,
+            lat=lat,
+            lon=lon,
+            grid_km=grid_km,
+            road_km=road_km,
+            area_ha=area_ha,
+            annual_consumption_mwh=annual_consumption_mwh,
+            consumption_profile=consumption_profile,
+        )
+
     cfg = get_country_config(country_code)
     usd_tl = get_usd_tl()
 

@@ -55,7 +55,11 @@
     "grid_reliability": 0.88,
     "logistics_factor": 1.0,
     "opex_usd_per_mw_year": 7000,
-    "notes": "Bilateral PPA piyasası 2024 ~$0.065-0.075/kWh (EPİAŞ spot + kur riski primi); 154kV eşiği TEİAŞ ~150MW"
+    "settlement_type": "hourly",
+    "ptf_source": "typical_profile",
+    "grid_buy_multiplier": 1.25,
+    "capacity_limit_factor": 2.0,
+    "notes": "EPDK 02.04.2026 / 33212 RG: saatlik mahsuplaşma. PVGIS TMY hourly + tipik PTF profili. Fazla enerji YEKDEM'e bedelsiz, açık PTF×1.25 ile. 2× üretim/tüketim tavanı. EPİAş canlı PTF API entegrasyonu sonra."
   },
 
   "DE": {

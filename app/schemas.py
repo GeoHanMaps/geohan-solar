@@ -101,6 +101,7 @@ class FinancialResult(BaseModel):
     payback_years:             float
     irr_estimate:              float
     grid_reliability:          float
+    settlement_detail:         Optional[dict] = None  # TR EPDK saatlik mahsuplaşma detayı
 
 
 class LegalDetail(BaseModel):

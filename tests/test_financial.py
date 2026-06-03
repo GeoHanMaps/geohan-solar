@@ -36,6 +36,25 @@ class TestCalculate:
         with patch("app.services.financial.get_usd_tl", return_value=38.0):
             yield
 
+    @pytest.fixture(autouse=True)
+    def mock_pvgis(self, monkeypatch):
+        """TR saatlik mahsuplaşma testleri PVGIS'i çağırır — sentetik veriyle çevir."""
+        from app.services import hourly_solar
+
+        hours = []
+        days_per_month = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        for m_idx, days in enumerate(days_per_month, start=1):
+            for _day in range(days):
+                for h in range(24):
+                    ghi_w = 600.0 * max(0.0, 1 - ((h - 12) / 6.0) ** 2) if 6 <= h <= 18 else 0.0
+                    hours.append({"time(UTC)": f"2020{m_idx:02d}01:{h:02d}00", "G(h)": ghi_w})
+
+        class _R:
+            def raise_for_status(self): return None
+            def json(self): return {"outputs": {"tmy_hourly": hours}}
+
+        monkeypatch.setattr(hourly_solar.requests, "get", lambda *_a, **_k: _R())
+
     def test_basic_output_keys(self):
         result = financial.calculate(total_mw=10.0, annual_gwh=18.0)
         assert {"usd_tl", "total_investment_usd", "total_investment_tl",
@@ -67,13 +86,16 @@ class TestCalculate:
 
     def test_logistics_usd_in_capex_and_payback(self):
         """Sprint 13: lojistik USD, CAPEX'e ve geri ödemeye dahil;
-        uzun yol-mesafe → daha çok yakıt → daha geç geri ödeme."""
+        uzun yol-mesafe → daha çok yakıt → daha geç geri ödeme.
+
+        TR yolundan (saatlik mahsuplaşma) bağımsız davranışı doğrulamak için
+        DEFAULT ülke kullanıyoruz — lojistik hesabı ülke-agnostik."""
         near = financial.calculate(total_mw=50.0, annual_gwh=110.0,
                                     grid_km=2.0, road_km=1.0,
-                                    country_code="TR")
+                                    country_code="DEFAULT")
         far = financial.calculate(total_mw=50.0, annual_gwh=110.0,
                                    grid_km=60.0, road_km=5.0,
-                                   country_code="TR")
+                                   country_code="DEFAULT")
         log = far["logistics"]
         # USD anahtarları, TL anahtarları YOK
         assert {"total_usd", "fuel_cost_usd", "road_improvement_usd",
@@ -83,6 +105,24 @@ class TestCalculate:
         assert far["logistics"]["total_usd"] > near["logistics"]["total_usd"] > 0
         assert far["total_investment_usd"] > near["total_investment_usd"]
         assert far["payback_years"] > near["payback_years"]
+
+    def test_tr_savings_drive_finite_payback(self):
+        """TR öz-tüketim tasarrufu pozitif cashflow → payback < 999, IRR anlamlı.
+
+        Eski hata: settlement net'i (negatif) gelir sanılıyor, payback hep 999'du.
+        """
+        r = financial.calculate(
+            total_mw=2.0, annual_gwh=4.0,
+            country_code="TR", lat=37.87, lon=32.49, area_ha=4.0,
+            annual_consumption_mwh=3000,
+        )
+        assert r["annual_revenue_usd"] > 0          # tasarruf = gelir, pozitif
+        assert r["net_annual_cashflow_usd"] > 0     # tasarruf - OPEX > 0
+        assert 0 < r["payback_years"] < 999.0
+        sd = r["settlement_detail"]
+        assert sd["annual_savings_tl"] > 0
+        assert sd["baseline_cost_tl"] >= sd["annual_savings_tl"]
+        assert sd["tariff_breakdown"]["kdv_tl"] > 0
 
     def test_diesel_price_defaults_for_unknown_country(self):
         """Bilinmeyen ülke → DEFAULT mazot 1.20 USD/L (global ortalama)."""
