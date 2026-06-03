@@ -26,6 +26,9 @@ class AnalysisRequest(BaseModel):
     gcr:          Optional[float] = Field(None, gt=0, lt=1)
     country_code: Optional[str] = Field(None, max_length=2,
                                         description="ISO-3166-1 alpha-2 ülke kodu (TR, DE, …)")
+    project_type: str           = Field("ground_mount", pattern="^(ground_mount|rooftop)$",
+                                        description="GES tipi: ground_mount (arazi, şebekeye satış — varsayılan) "
+                                                    "veya rooftop (çatı/öz-tüketim, TR saatlik mahsuplaşma)")
     language:     str           = Field("Turkish",
                                         description="Rapor dili — dil adı (English, Arabic, German…) veya ISO kodu (en, ar, de…)")
 

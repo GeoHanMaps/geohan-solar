@@ -135,7 +135,7 @@ def _irr_bisection(
     return (lo + hi) / 2
 
 
-def _calculate_tr(
+def _calculate_tr_rooftop(
     total_mw: float,
     annual_gwh: float,
     lat: float,
@@ -147,11 +147,17 @@ def _calculate_tr(
     consumption_profile: str = "industrial",
 ) -> dict:
     """
-    Türkiye için saatlik mahsuplaşma hesaplaması.
-    EPDK 02.04.2026 / 33212 sayılı RG — Saatlik mahsuplaşma.
+    Türkiye ÇATI / öz-tüketim GES — saatlik mahsuplaşma hesabı.
+    EPDK 02.04.2026 / 33212 sayılı RG.
+
+    NOT: Mahsuplaşma yalnızca tüketim tesisine bağlı (çatı/öz-tüketim) GES için
+    geçerlidir; santralin değeri öz-tüketimle kaçınılan perakende faturadır.
+    Şebekeye satış amaçlı ARAZİ GES bu yolu KULLANMAZ → generic satış modeli
+    (bkz. calculate, project_type="ground_mount").
 
     annual_consumption_mwh=None → tarama modu: yıllık üretimin yarısı kadar
-    on-site sanayi tüketimi varsayılır (screen_mode=True işaretlenir).
+    on-site tüketim varsayılır (screen_mode=True işaretlenir). Çatı modülü
+    gerçek tüketim girişiyle çağırmalıdır.
     """
     from app.services.settlement_tr import calculate_settlement
 
@@ -253,15 +259,21 @@ def calculate(
     area_ha: float = 10.0,
     annual_consumption_mwh: float | None = None,
     consumption_profile: str = "industrial",
+    project_type: str = "ground_mount",
 ) -> dict:
-    # Türkiye için saatlik mahsuplaşma hesabı (EPDK 02.04.2026)
-    if country_code.upper() == "TR":
+    # GES tipi ayrımı (mevzuat gerçeği):
+    #   • rooftop  → çatı/öz-tüketim, tüketim tesisine bağlı → TR saatlik mahsuplaşma
+    #                (gelir = öz-tüketimle kaçınılan perakende fatura). EPDK 02.04.2026.
+    #   • ground_mount (varsayılan) → arazi, şebekeye SATIŞ → gelir = üretim × satış
+    #                fiyatı. TR dahil tüm ülkeler ortak satış modelini kullanır.
+    # Boş arazi GES mahsuplaşma YAPAMAZ (ilişkili tüketim tesisi yok) → satış modeli.
+    if country_code.upper() == "TR" and project_type == "rooftop":
         if lat is None or lon is None:
             raise ValueError(
-                "Türkiye saatlik mahsuplaşma hesabı için lat/lon zorunludur. "
+                "Türkiye çatı/öz-tüketim mahsuplaşma hesabı için lat/lon zorunludur. "
                 "Tarama modunda tüketim verilmesi opsiyoneldir."
             )
-        return _calculate_tr(
+        return _calculate_tr_rooftop(
             total_mw=total_mw,
             annual_gwh=annual_gwh,
             lat=lat,

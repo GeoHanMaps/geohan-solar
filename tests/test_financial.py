@@ -106,15 +106,16 @@ class TestCalculate:
         assert far["total_investment_usd"] > near["total_investment_usd"]
         assert far["payback_years"] > near["payback_years"]
 
-    def test_tr_savings_drive_finite_payback(self):
-        """TR öz-tüketim tasarrufu pozitif cashflow → payback < 999, IRR anlamlı.
+    def test_tr_rooftop_savings_drive_finite_payback(self):
+        """TR ÇATI/öz-tüketim (project_type=rooftop): tasarruf pozitif cashflow →
+        payback < 999, mahsuplaşma detayı döner.
 
         Eski hata: settlement net'i (negatif) gelir sanılıyor, payback hep 999'du.
         """
         r = financial.calculate(
             total_mw=2.0, annual_gwh=4.0,
             country_code="TR", lat=37.87, lon=32.49, area_ha=4.0,
-            annual_consumption_mwh=3000,
+            annual_consumption_mwh=3000, project_type="rooftop",
         )
         assert r["annual_revenue_usd"] > 0          # tasarruf = gelir, pozitif
         assert r["net_annual_cashflow_usd"] > 0     # tasarruf - OPEX > 0
@@ -123,6 +124,24 @@ class TestCalculate:
         assert sd["annual_savings_tl"] > 0
         assert sd["baseline_cost_tl"] >= sd["annual_savings_tl"]
         assert sd["tariff_breakdown"]["kdv_tl"] > 0
+
+    def test_tr_ground_mount_uses_sales_model(self):
+        """TR ARAZİ (varsayılan project_type=ground_mount): şebekeye satış modeli,
+        mahsuplaşma DEĞİL. Gelir = üretim × satış fiyatı (ppa 0.068 $/kWh).
+
+        Mevzuat: boş arazi GES tüketim tesisine bağlı olmadığından mahsuplaşma
+        yapamaz → satış modeli. Çıktıda mahsuplaşmaya özgü settlement_detail OLMAZ.
+        """
+        r = financial.calculate(
+            total_mw=2.0, annual_gwh=4.0,
+            country_code="TR", lat=37.87, lon=32.49, area_ha=4.0,
+        )
+        # Satış geliri = 4.0 GWh × 1e6 × 0.068 $/kWh = 272.000 $
+        assert r["annual_revenue_usd"] == round(4.0 * 1_000_000 * 0.068)
+        assert r["net_annual_cashflow_usd"] > 0
+        assert 0 < r["payback_years"] < 999.0
+        assert "settlement_detail" not in r       # arazi satış → mahsuplaşma yok
+        assert r["country_code"] == "TR"
 
     def test_diesel_price_defaults_for_unknown_country(self):
         """Bilinmeyen ülke → DEFAULT mazot 1.20 USD/L (global ortalama)."""
