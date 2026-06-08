@@ -130,5 +130,11 @@ try:
     import osmnx as _ox
 
     _ox.settings.use_cache = False
+    # Trafo araması 100 km yarıçap kullanır → ~40.000 km² bbox. osmnx varsayılan
+    # max_query_area_size 2.500 km² olduğundan sorgu 16 alt-sorguya bölünüp her
+    # biri ayrı Overpass isteği (+rate-limit beklemesi) ile dakikalarca sürüyordu
+    # → harita üretimi (5-nokta IDW) ve analiz takılıyordu. Trafo/koruma gibi
+    # SEYREK tag sorguları tek büyük bbox'ta hızlı döner; bölmeyi kapat (tek istek).
+    _ox.settings.max_query_area_size = 5e10   # 50.000 km² (100 km yarıçap güvenli marj)
 except Exception:                     # osmnx yoksa/değiştiyse koddan düşme
     pass
