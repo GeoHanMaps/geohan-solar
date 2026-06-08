@@ -43,7 +43,7 @@ except Exception:                      # sürüm değişirse koddan düşme
         pass
 
 from app.config import settings
-from app.services import cache
+from app.services import baked, cache
 from app.services.heatmap import _terrain_raster
 from app.services.legal import _MIL_HARD, _WDPA_HARD_IUCN, _norm_iucn, _rules_for
 
@@ -271,6 +271,21 @@ def _osm_forbidden(minlon: float, minlat: float,
     return feats
 
 
+# ─── KAYNAK 2b: OSM seçici (baked PostGIS → canlı Overpass fallback) ──────────
+
+def _osm_forbidden_source(minlon: float, minlat: float,
+                          maxlon: float, maxlat: float,
+                          country_code: str) -> list[dict]:
+    """WDPA + askeri yasak poligonları. Baked PostGIS katmanı yüklüyse oradan
+    (hızlı, ban-bağımsız); katman hiç yüklenmemişse (`BakedUnavailable`) eski
+    canlı Overpass yoluna düşer. Çıktı şekli iki yolda da aynı."""
+    try:
+        return baked.forbidden_vectors_in_bbox(
+            minlon, minlat, maxlon, maxlat, country_code)
+    except baked.BakedUnavailable:
+        return _osm_forbidden(minlon, minlat, maxlon, maxlat)
+
+
 # ─── ANA FONKSİYON ───────────────────────────────────────────────────────────
 
 def forbidden_mask_in_bbox(minlon: float, minlat: float,
@@ -315,10 +330,11 @@ def forbidden_mask_in_bbox(minlon: float, minlat: float,
         partial = True   # GEE yok/limit/ağ → maske terrain'siz (kısmi)
 
     try:
-        feats += _osm_forbidden(s_minlon, s_minlat, s_maxlon, s_maxlat)
+        feats += _osm_forbidden_source(s_minlon, s_minlat,
+                                       s_maxlon, s_maxlat, cc)
         sources.append("osm")
     except Exception:
-        partial = True   # Overpass ağ hatası → maske OSM'siz (kısmi)
+        partial = True   # Baked DB + Overpass ikisi de patladı → maske OSM'siz
 
     result = {"capped": False, "partial": partial, "sources": sources,
               "count": len(feats), "features": feats}

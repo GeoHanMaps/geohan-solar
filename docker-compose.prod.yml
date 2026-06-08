@@ -84,7 +84,7 @@ services:
           memory: 300M
 
   postgres:
-    image: postgres:16-alpine
+    image: postgis/postgis:16-3.4
     expose:
       - "5432"
     environment:
@@ -102,7 +102,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 768M
 
   nginx:
     image: nginx:1.27-alpine
