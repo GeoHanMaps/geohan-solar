@@ -12,7 +12,7 @@ except Exception:
         pass
 
 from app.config import settings
-from app.services import cache, routing
+from app.services import baked, cache, routing
 
 _COSTS_PATH = Path(__file__).parent.parent.parent / "config" / "country_costs.json"
 _RULES_PATH = Path(__file__).parent.parent.parent / "config" / "country_rules.json"
@@ -111,6 +111,16 @@ def substations_in_bbox(
     if cached is not None:
         return cached
 
+    # Baked PostGIS katmanı yüklüyse oradan (hızlı, ban-bağımsız).
+    try:
+        feats = baked.substations_in_bbox_db(minlon, minlat, maxlon, maxlat)
+        result = {"capped": False, "count": len(feats), "features": feats}
+        cache.set("subs_bbox", result,
+                  ttl_days=settings.cache_ttl_osm_days, **ck)
+        return result
+    except baked.BakedUnavailable:
+        pass   # katman yok → eski canlı Overpass yoluna düş
+
     feats: list = []
     fetched = False
     try:
@@ -171,32 +181,38 @@ def nearest_substation_km(
     if cached is not None:
         return cached
 
-    tr, px, py = _utm_transformer(lat, lon)
+    min_kv = _min_grid_kv(country_code)
     nearest_sub: tuple[float, float] | None = None  # (sub_lat, sub_lon)
 
     try:
-        gdf = ox.features_from_point(
-            (lat, lon),
-            tags={"power": ["substation"]},
-            dist=search_radius_m,
-        )
-        min_d = float("inf")
-        min_kv = _min_grid_kv(country_code)
-        has_voltage = "voltage" in gdf.columns
-        for _, row in gdf.iterrows():
-            if min_kv > 0 and has_voltage:
-                kv = _parse_voltage_kv(row["voltage"])
-                if kv is not None and kv < min_kv:
-                    continue
-            g = row.geometry
-            c = g if g.geom_type == "Point" else g.centroid
-            ex, ey = tr.transform(c.x, c.y)
-            d = math.hypot(px - ex, py - ey)
-            if d < min_d:
-                min_d = d
-                nearest_sub = (c.y, c.x)  # (lat, lon)
-    except Exception:
-        nearest_sub = None
+        # Baked PostGIS KNN — 100 km Overpass sorgusunu (ban tetikleyici) kaldırır.
+        nearest_sub = baked.nearest_substation_db(
+            lat, lon, min_kv=min_kv, search_radius_m=search_radius_m)
+    except baked.BakedUnavailable:
+        # Katman yok → eski canlı Overpass yolu (düz-çizgi en yakın).
+        tr, px, py = _utm_transformer(lat, lon)
+        try:
+            gdf = ox.features_from_point(
+                (lat, lon),
+                tags={"power": ["substation"]},
+                dist=search_radius_m,
+            )
+            min_d = float("inf")
+            has_voltage = "voltage" in gdf.columns
+            for _, row in gdf.iterrows():
+                if min_kv > 0 and has_voltage:
+                    kv = _parse_voltage_kv(row["voltage"])
+                    if kv is not None and kv < min_kv:
+                        continue
+                g = row.geometry
+                c = g if g.geom_type == "Point" else g.centroid
+                ex, ey = tr.transform(c.x, c.y)
+                d = math.hypot(px - ex, py - ey)
+                if d < min_d:
+                    min_d = d
+                    nearest_sub = (c.y, c.x)  # (lat, lon)
+        except Exception:
+            nearest_sub = None
 
     costs = _load_costs()
     cc = (country_code or "DEFAULT").upper()
